@@ -13,6 +13,8 @@ use gpui_component::{
     menu::{PopupMenu, PopupMenuItem},
     Icon, IconName, Sizable, StyledExt, Theme, ThemeMode,
 };
+use std::future::Future;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 pub(crate) mod console;
@@ -29,6 +31,34 @@ const ACCENT: u32 = 0x79c8b0;
 const SELECTED: u32 = 0x344841;
 const HOVER: u32 = 0x333b39;
 const DRAWER_HEIGHT: Pixels = px(200.0);
+
+fn prompt_folder(
+    cx: &App,
+    title: &'static str,
+) -> impl Future<Output = Result<Option<PathBuf>, String>> {
+    #[cfg(not(test))]
+    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: Some(title.into()),
+    });
+    // GPUI 的测试平台仅实现单路径选择。
+    #[cfg(test)]
+    let receiver = cx.prompt_for_new_path(std::path::Path::new(title), None);
+    async move {
+        #[cfg(not(test))]
+        let result = receiver
+            .await
+            .map(|result| result.map(|paths| paths.and_then(|paths| paths.into_iter().next())));
+        #[cfg(test)]
+        let result = receiver.await;
+        match result {
+            Ok(Ok(path)) => Ok(path),
+            error => Err(format!("Folder selection failed: {error:?}")),
+        }
+    }
+}
 
 pub(crate) fn init_theme(cx: &mut App) {
     Theme::change(ThemeMode::Dark, None, cx);
@@ -1448,7 +1478,7 @@ mod tests {
             (wb.bee.clone(), wb.panels[PanelKind::Files as usize].clone())
         });
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        files.update(cx, |panel, cx| panel.files.navigate(path.clone(), cx));
+        files.update(cx, |panel, cx| panel.files.navigate(Some(path.clone()), cx));
         redraw(cx, &workbench);
 
         click(cx, &workbench, "drawer-files");

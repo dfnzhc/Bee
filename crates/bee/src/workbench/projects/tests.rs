@@ -150,6 +150,62 @@ fn project(path: &Path, name: &str) -> SceneProject {
 }
 
 #[test]
+fn files_drawer_uses_project_assets_and_keeps_position_across_scenes() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let external = tempfile::tempdir().unwrap();
+    let mut first_project = project(first.path(), "First");
+    let alternate = first_project
+        .new_scene("Alternate", &SceneDocument::blank())
+        .unwrap();
+    let assets = first_project.assets_dir().unwrap();
+    let child = assets.join("Textures");
+    fs::create_dir(&child).unwrap();
+    let second_project = project(second.path(), "Second");
+    let second_assets = second_project.assets_dir().unwrap();
+    let mut app = TestAppContext::single();
+    let mut editor = Editor::new(&mut app, None);
+
+    editor.open(first.path());
+    assert!(editor.cx.debug_bounds("panel-content-files").is_none());
+    editor.click("drawer-files");
+    let panel = editor.cx.update(|_, cx| {
+        editor.view.read(cx).panels[super::super::PanelKind::Files as usize].clone()
+    });
+    let path = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| panel.read(cx).files.path().map(Path::to_owned))
+    };
+    assert_eq!(path(editor.cx), Some(assets.clone()));
+    editor.click("files-up");
+    assert_eq!(path(editor.cx), Some(assets.clone()));
+    editor.click("files-folder-0");
+    assert_eq!(path(editor.cx), Some(child.clone()));
+
+    editor.menu("scene-menu", "open-scene-1");
+    assert_eq!(editor.current(), Some(alternate));
+    assert_eq!(path(editor.cx), Some(child));
+    editor.click("files-choose");
+    editor.folder(Some(external.path()));
+    assert_eq!(path(editor.cx).as_deref(), Some(external.path()));
+    editor.click("files-choose");
+    editor.folder(None);
+    assert_eq!(path(editor.cx).as_deref(), Some(external.path()));
+    editor.click("files-assets");
+    assert_eq!(path(editor.cx), Some(assets));
+
+    editor.click("files-choose");
+    editor.folder(Some(external.path()));
+    editor.open(second.path());
+    assert_eq!(
+        editor.current(),
+        Some(second_project.manifest().startup_scene)
+    );
+    assert_eq!(path(editor.cx), Some(second_assets));
+    editor.menu("file-menu", "file-close-project");
+    assert_eq!(path(editor.cx), None);
+}
+
+#[test]
 fn chooser_creates_reopens_locates_and_removes_projects() {
     let location = tempfile::tempdir().unwrap();
     let settings = location

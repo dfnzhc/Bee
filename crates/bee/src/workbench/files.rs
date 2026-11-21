@@ -1,7 +1,8 @@
-use super::{WorkbenchPanel, MUTED};
-use gpui::{div, prelude::*, rgb, Context, KeyDownEvent, PathPromptOptions};
+use super::{prompt_folder, WorkbenchPanel, MUTED};
+use gpui::{div, prelude::*, rgb, Context, KeyDownEvent};
 use gpui_component::{button::Button, Disableable, Sizable};
 use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 #[derive(Debug)]
 struct Entry {
@@ -11,21 +12,44 @@ struct Entry {
 
 #[derive(Default)]
 pub(super) struct Files {
+    assets: Option<PathBuf>,
+    external: bool,
     path: Option<PathBuf>,
     entries: Vec<Entry>,
     loading: bool,
     error: Option<String>,
     generation: u64,
+    project_generation: u64,
 }
 
-fn read_directory(path: &Path) -> Result<Vec<Entry>, String> {
-    let read = || -> std::io::Result<Vec<Entry>> {
-        let mut entries = std::fs::read_dir(path)?
+fn read_directory(path: &Path, assets: Option<&Path>) -> Result<Vec<Entry>, String> {
+    let read = || -> io::Result<Vec<Entry>> {
+        let resolved;
+        let directory = if let Some(assets) = assets {
+            let outside = || {
+                io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "folder is outside project Assets",
+                )
+            };
+            if !path.starts_with(assets) {
+                return Err(outside());
+            }
+            // 使用已解析的目标读取，目录联接不能绕过资源根目录。
+            resolved = path.canonicalize()?;
+            if !resolved.starts_with(assets) {
+                return Err(outside());
+            }
+            resolved.as_path()
+        } else {
+            path
+        };
+        let mut entries = fs::read_dir(directory)?
             .map(|entry| {
                 let entry = entry?;
                 Ok(Entry {
                     directory: entry.file_type()?.is_dir(),
-                    path: entry.path(),
+                    path: path.join(entry.file_name()),
                 })
             })
             .collect::<std::io::Result<Vec<_>>>()?;
@@ -40,31 +64,69 @@ fn read_directory(path: &Path) -> Result<Vec<Entry>, String> {
 }
 
 impl Files {
-    fn choose(cx: &mut Context<WorkbenchPanel>) {
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Choose a folder".into()),
-        });
+    pub(super) fn set_project(
+        &mut self,
+        assets: Option<PathBuf>,
+        cx: &mut Context<WorkbenchPanel>,
+    ) {
+        self.project_generation = self.project_generation.wrapping_add(1);
+        self.assets = assets;
+        self.show_assets(cx);
+    }
+
+    fn show_assets(&mut self, cx: &mut Context<WorkbenchPanel>) {
+        self.external = false;
+        self.navigate(self.assets.clone(), cx);
+    }
+
+    fn boundary(&self) -> Option<&Path> {
+        self.assets.as_deref().filter(|_| !self.external)
+    }
+
+    fn parent(&self) -> Option<PathBuf> {
+        self.path
+            .as_deref()
+            .and_then(Path::parent)
+            .filter(|parent| {
+                self.boundary()
+                    .is_none_or(|assets| parent.starts_with(assets))
+            })
+            .map(Path::to_path_buf)
+    }
+
+    fn choose(&self, cx: &mut Context<WorkbenchPanel>) {
+        let project_generation = self.project_generation;
+        let prompt = prompt_folder(cx, "Choose a folder");
         cx.spawn(async move |panel, cx| {
-            let result = receiver.await;
+            let result = prompt.await;
             panel
-                .update(cx, |panel, cx| match result {
-                    Ok(Ok(paths)) => panel.files.selected(paths, cx),
-                    error => {
-                        panel.files.error = Some(format!("Folder selection failed: {error:?}"));
-                        cx.notify();
-                    }
+                .update(cx, |panel, cx| {
+                    panel.files.selected(project_generation, result, cx);
                 })
                 .ok();
         })
         .detach();
     }
 
-    fn selected(&mut self, paths: Option<Vec<PathBuf>>, cx: &mut Context<WorkbenchPanel>) {
-        if let Some(path) = paths.and_then(|paths| paths.into_iter().next()) {
-            self.navigate(path, cx);
+    fn selected(
+        &mut self,
+        project_generation: u64,
+        result: Result<Option<PathBuf>, String>,
+        cx: &mut Context<WorkbenchPanel>,
+    ) {
+        if self.project_generation != project_generation {
+            return;
+        }
+        match result {
+            Ok(Some(path)) => {
+                self.external = true;
+                self.navigate(Some(path), cx);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.error = Some(error);
+                cx.notify();
+            }
         }
     }
 
@@ -73,17 +135,19 @@ impl Files {
         self.path.as_deref()
     }
 
-    pub(super) fn navigate(&mut self, path: PathBuf, cx: &mut Context<WorkbenchPanel>) {
+    pub(super) fn navigate(&mut self, path: Option<PathBuf>, cx: &mut Context<WorkbenchPanel>) {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
-        self.path = Some(path.clone());
+        self.path = path.clone();
         self.entries.clear();
         self.error = None;
-        self.loading = true;
+        self.loading = path.is_some();
         cx.notify();
 
         // 文件系统读取留在后台，旧位置的结果不得覆盖当前目录。
-        let task = cx.background_spawn(async move { read_directory(&path) });
+        let Some(path) = path else { return };
+        let assets = self.boundary().map(Path::to_path_buf);
+        let task = cx.background_spawn(async move { read_directory(&path, assets.as_deref()) });
         cx.spawn(async move |panel, cx| {
             let result = task.await;
             panel
@@ -110,14 +174,6 @@ impl Files {
     }
 
     pub(super) fn render(&self, cx: &mut Context<WorkbenchPanel>) -> impl IntoElement {
-        let parent = self
-            .path
-            .as_deref()
-            .and_then(Path::parent)
-            .map(Path::to_path_buf);
-        let path = self.path.clone();
-        let key_parent = parent.clone();
-        let key_path = path.clone();
         div()
             .tab_group()
             .flex()
@@ -133,29 +189,46 @@ impl Files {
                             .small()
                             .label("Browse Folder…")
                             .debug_selector(|| "files-choose".into())
-                            .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
+                            .on_key_down(cx.listener(|panel, event: &KeyDownEvent, _, cx| {
                                 if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                    Self::choose(cx);
+                                    panel.files.choose(cx);
                                 }
                             }))
-                            .on_click(cx.listener(|_, _, _, cx| Self::choose(cx))),
+                            .on_click(cx.listener(|panel, _, _, cx| panel.files.choose(cx))),
                     )
+                    .when(self.assets.is_some(), |toolbar| {
+                        toolbar.child(
+                            Button::new("files-assets")
+                                .small()
+                                .label("Back to Assets")
+                                .debug_selector(|| "files-assets".into())
+                                .disabled(!self.external && self.path == self.assets)
+                                .on_key_down(cx.listener(|panel, event: &KeyDownEvent, _, cx| {
+                                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                        panel.files.show_assets(cx);
+                                    }
+                                }))
+                                .on_click(
+                                    cx.listener(|panel, _, _, cx| panel.files.show_assets(cx)),
+                                ),
+                        )
+                    })
                     .child(
                         Button::new("files-up")
                             .small()
                             .label("Up")
                             .debug_selector(|| "files-up".into())
-                            .disabled(parent.is_none())
-                            .on_key_down(cx.listener(move |panel, event: &KeyDownEvent, _, cx| {
+                            .disabled(self.parent().is_none())
+                            .on_key_down(cx.listener(|panel, event: &KeyDownEvent, _, cx| {
                                 if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                    if let Some(parent) = &key_parent {
-                                        panel.files.navigate(parent.clone(), cx);
+                                    if let Some(parent) = panel.files.parent() {
+                                        panel.files.navigate(Some(parent), cx);
                                     }
                                 }
                             }))
-                            .on_click(cx.listener(move |panel, _, _, cx| {
-                                if let Some(parent) = &parent {
-                                    panel.files.navigate(parent.clone(), cx);
+                            .on_click(cx.listener(|panel, _, _, cx| {
+                                if let Some(parent) = panel.files.parent() {
+                                    panel.files.navigate(Some(parent), cx);
                                 }
                             })),
                     )
@@ -164,18 +237,14 @@ impl Files {
                             .small()
                             .label("Refresh")
                             .debug_selector(|| "files-refresh".into())
-                            .disabled(path.is_none())
-                            .on_key_down(cx.listener(move |panel, event: &KeyDownEvent, _, cx| {
+                            .disabled(self.path.is_none())
+                            .on_key_down(cx.listener(|panel, event: &KeyDownEvent, _, cx| {
                                 if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                    if let Some(path) = &key_path {
-                                        panel.files.navigate(path.clone(), cx);
-                                    }
+                                    panel.files.navigate(panel.files.path.clone(), cx);
                                 }
                             }))
-                            .on_click(cx.listener(move |panel, _, _, cx| {
-                                if let Some(path) = &path {
-                                    panel.files.navigate(path.clone(), cx);
-                                }
+                            .on_click(cx.listener(|panel, _, _, cx| {
+                                panel.files.navigate(panel.files.path.clone(), cx);
                             })),
                     ),
             )
@@ -216,12 +285,12 @@ impl Files {
                                     move |panel, event: &KeyDownEvent, _, cx| {
                                         if matches!(event.keystroke.key.as_str(), "enter" | "space")
                                         {
-                                            panel.files.navigate(key_path.clone(), cx);
+                                            panel.files.navigate(Some(key_path.clone()), cx);
                                         }
                                     },
                                 ))
                                 .on_click(cx.listener(move |panel, _, _, cx| {
-                                    panel.files.navigate(path.clone(), cx);
+                                    panel.files.navigate(Some(path.clone()), cx);
                                 })),
                         )
                         .into_any_element()
@@ -241,7 +310,7 @@ mod tests {
     use super::*;
     use crate::Bee;
     use gpui::{point, px, size, Modifiers};
-    use std::{fs, time::SystemTime};
+    use std::time::SystemTime;
 
     struct Directory(PathBuf);
 
@@ -287,7 +356,7 @@ mod tests {
         assert!(cx.debug_bounds("files-choose").is_some());
         assert!(cx.debug_bounds("files-path").is_some());
         panel.update(cx, |panel, cx| {
-            panel.files.selected(Some(vec![directory.0.clone()]), cx)
+            panel.files.selected(0, Ok(Some(directory.0.clone())), cx)
         });
         cx.run_until_parked();
         cx.draw(point(px(0.0), px(0.0)), dimensions, |_, _| panel.clone());
@@ -326,19 +395,19 @@ mod tests {
         fs::create_dir(&child).unwrap();
         let file = directory.0.join("材质.txt");
         fs::write(&file, "original contents").unwrap();
-        let entries = read_directory(&directory.0).unwrap();
+        let entries = read_directory(&directory.0, None).unwrap();
         assert_eq!(entries.len(), 2);
         assert!(entries[0].directory);
         assert_eq!(entries[0].path, child);
         assert!(!entries[1].directory);
         assert_eq!(entries[1].path, file);
-        assert!(read_directory(&child).unwrap().is_empty());
+        assert!(read_directory(&child, None).unwrap().is_empty());
         assert_eq!(fs::read_to_string(&file).unwrap(), "original contents");
-        assert!(read_directory(&file)
+        assert!(read_directory(&file, None)
             .unwrap_err()
             .contains("Could not read"));
         fs::remove_dir(&child).unwrap();
-        assert!(read_directory(&child)
+        assert!(read_directory(&child, None)
             .unwrap_err()
             .contains("Could not read"));
     }
@@ -356,20 +425,22 @@ mod tests {
         });
         panel.update(&mut app, |panel, cx| {
             assert!(panel.files.path.is_none());
-            panel.files.selected(None, cx);
+            panel.files.selected(0, Ok(None), cx);
             assert!(panel.files.path.is_none());
-            panel.files.selected(Some(vec![directory.0.clone()]), cx);
+            panel.files.selected(0, Ok(Some(directory.0.clone())), cx);
         });
         app.run_until_parked();
         panel.update(&mut app, |panel, cx| {
             assert_eq!(panel.files.entries.len(), 1);
-            panel.files.selected(None, cx);
+            panel.files.selected(0, Ok(None), cx);
             assert_eq!(panel.files.path.as_ref(), Some(&directory.0));
             assert_eq!(panel.files.entries.len(), 1);
             let stale = panel.files.generation;
-            panel.files.navigate(child.clone(), cx);
+            panel.files.navigate(Some(child.clone()), cx);
             assert!(panel.files.entries.is_empty());
-            assert!(!panel.files.complete(stale, read_directory(&directory.0)));
+            assert!(!panel
+                .files
+                .complete(stale, read_directory(&directory.0, None)));
             assert!(!panel.files.complete(stale, Err("stale failure".into())));
             assert!(panel.files.loading);
             assert!(panel.files.error.is_none());
@@ -380,7 +451,7 @@ mod tests {
             assert!(panel.files.entries.is_empty());
             assert!(!panel.files.loading);
             fs::remove_dir(&child).unwrap();
-            panel.files.navigate(child.clone(), cx);
+            panel.files.navigate(Some(child.clone()), cx);
         });
         app.run_until_parked();
         panel.update(&mut app, |panel, cx| {
@@ -399,9 +470,9 @@ mod tests {
                 .parent()
                 .unwrap()
                 .to_path_buf();
-            panel.files.navigate(parent, cx);
-            panel.files.navigate(child.clone(), cx);
-            panel.files.navigate(directory.0.clone(), cx);
+            panel.files.navigate(Some(parent), cx);
+            panel.files.navigate(Some(child.clone()), cx);
+            panel.files.navigate(Some(directory.0.clone()), cx);
         });
         app.run_until_parked();
         panel.update(&mut app, |panel, _| {
@@ -410,5 +481,82 @@ mod tests {
             assert!(!panel.files.loading);
             assert!(panel.files.entries.is_empty());
         });
+    }
+
+    #[test]
+    fn project_switch_ignores_stale_reads_and_folder_choices() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let old = root.join("Old").join("Assets");
+        let new = root.join("New").join("Assets");
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir_all(&new).unwrap();
+        fs::write(old.join("old.txt"), "old project").unwrap();
+        fs::write(new.join("new.txt"), "new project").unwrap();
+        let mut app = gpui::TestAppContext::single();
+        let panel = app.new(|cx| {
+            let bee = cx.new(|_| Bee::failure("test device".into()));
+            let selection = cx.new(|_| scene::Selection::default());
+            WorkbenchPanel::new(super::super::PanelKind::Files, bee, selection, cx)
+        });
+        panel.update(&mut app, |panel, cx| {
+            let files = &mut panel.files;
+            files.set_project(Some(old.clone()), cx);
+            let old_read = files.generation;
+            let old_choice = files.project_generation;
+
+            files.set_project(Some(new.clone()), cx);
+            assert!(!files.complete(old_read, read_directory(&old, Some(&old))));
+            files.selected(old_choice, Ok(Some(old.clone())), cx);
+            files.selected(old_choice, Err("late picker failure".into()), cx);
+            assert_eq!(files.path(), Some(new.as_path()));
+            assert!(files.loading);
+            assert!(files.entries.is_empty());
+            assert!(files.error.is_none());
+        });
+        app.run_until_parked();
+        panel.update(&mut app, |panel, _| {
+            assert!(!panel.files.loading);
+            assert_eq!(panel.files.entries.len(), 1);
+            assert_eq!(panel.files.entries[0].path, new.join("new.txt"));
+        });
+    }
+
+    #[cfg(any(windows, unix))]
+    #[test]
+    fn resource_browsing_rejects_parent_paths_and_links_outside_assets() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let assets = root.join("Assets");
+        let outside = directory.path().join("Assets-other");
+        fs::create_dir(&assets).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("outside.txt"), "external").unwrap();
+        let link = directory.path().join("Assets").join("Linked");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let result = std::process::Command::new("cmd.exe")
+                .args(["/d", "/c", "mklink", "/J"])
+                .arg(&link)
+                .arg(&outside)
+                .creation_flags(0x0800_0000)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+
+        for path in [&root, &assets.join(".."), &assets.join("Linked")] {
+            assert!(read_directory(path, Some(&assets))
+                .unwrap_err()
+                .contains("outside project Assets"));
+        }
+        assert_eq!(read_directory(&outside, None).unwrap().len(), 1);
+        #[cfg(windows)]
+        fs::remove_dir(&link).unwrap();
+        #[cfg(unix)]
+        fs::remove_file(&link).unwrap();
     }
 }

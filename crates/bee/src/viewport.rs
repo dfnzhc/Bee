@@ -134,7 +134,10 @@ impl Viewport {
     }
 
     pub(crate) fn prepare_scene(&self, document: &SceneDocument) -> Result<PreparedScene, String> {
-        document.prepare(Self::path_unavailable(self.backend.as_deref()))
+        document.prepare_with_previous(
+            Self::path_unavailable(self.backend.as_deref()),
+            Some(self.flow.prepared()),
+        )
     }
 
     pub(crate) fn load_flow(
@@ -148,7 +151,10 @@ impl Viewport {
         self.flow = flow;
         self.drag_position = None;
         self.versions = None;
+        // 新旧场景的版本号可能相同，呈现和累积历史分别切换代际。
         self.generation = self.generation.wrapping_add(1);
+        self.history_epoch += 1;
+        self.drop_image();
         self.synchronize(self.extent, state, window, cx);
     }
 
@@ -851,6 +857,99 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn scene_switch_rejects_delayed_frame_with_identical_versions() {
+        let mut first = SceneDocument::builtin();
+        let (source, _) = first.applied_flow.display_source().unwrap();
+        *first.applied_flow.module_mut(source).unwrap() = Module::PathTracing;
+        first.draft_flow = first.applied_flow.clone();
+        let mut second = first.clone();
+        second.scene = SceneDocument::blank().scene;
+
+        let mut app = gpui::TestAppContext::single();
+        let (view, cx) = app.add_window_view(|_, _| Bee::failure("test device".into()));
+        view.update_in(cx, |view, window, cx| {
+            let request = |view: &Bee| Request {
+                snapshot: view.state.snapshot(),
+                flow: view.viewport.flow.prepared().clone(),
+                extent: view.viewport.extent.unwrap(),
+                generation: view.viewport.generation,
+                history_epoch: view.viewport.history_epoch,
+                accumulate: view.viewport.mode == RenderMode::Path,
+                delay: None,
+            };
+            let pixel = |bgra| {
+                render_image(TestImage {
+                    width: 1,
+                    height: 1,
+                    row_stride: 4,
+                    bgra,
+                })
+                .unwrap()
+            };
+            view.viewport.extent = Some((1, 1));
+            view.load_scene(first.prepare(None).unwrap(), window, cx);
+            let old_request = request(view);
+            let versions = old_request.snapshot.versions;
+            let old_image = pixel(vec![255, 0, 0, 255]);
+            view.viewport.accept(
+                Completed {
+                    request: old_request.clone(),
+                    sequence: 1,
+                    samples: 4,
+                    image: Ok(old_image.clone()),
+                },
+                versions,
+                window,
+                cx,
+            );
+            assert_eq!(view.viewport.image.as_ref().unwrap().id, old_image.id);
+            assert_eq!(view.viewport.samples, 4);
+
+            let target = second
+                .prepare_with_previous(None, Some(view.viewport.flow.prepared()))
+                .unwrap();
+            assert_eq!(target.state.versions(), versions);
+            assert_ne!(target.state.scene(), view.state.scene());
+            view.load_scene(target, window, cx);
+            let new_request = request(view);
+            assert_eq!(new_request.extent, old_request.extent);
+            assert_ne!(new_request.history_epoch, old_request.history_epoch);
+            assert!(view.viewport.image.is_none());
+            assert!(view.viewport.image_versions.is_none());
+            assert_eq!(view.viewport.samples, 0);
+
+            view.viewport.accept(
+                Completed {
+                    request: old_request,
+                    sequence: 2,
+                    samples: 5,
+                    image: Ok(old_image),
+                },
+                versions,
+                window,
+                cx,
+            );
+            assert!(view.viewport.image.is_none());
+            assert_eq!(view.viewport.samples, 0);
+
+            let new_image = pixel(vec![0, 0, 255, 255]);
+            view.viewport.accept(
+                Completed {
+                    request: new_request,
+                    sequence: 3,
+                    samples: 1,
+                    image: Ok(new_image.clone()),
+                },
+                versions,
+                window,
+                cx,
+            );
+            assert_eq!(view.viewport.image.as_ref().unwrap().id, new_image.id);
+            assert_eq!(view.viewport.samples, 1);
+        });
     }
 
     #[test]

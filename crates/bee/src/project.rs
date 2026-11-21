@@ -242,6 +242,10 @@ impl<C: SceneContent> Project<C> {
         &self.root
     }
 
+    pub fn assets_path(&self) -> PathBuf {
+        self.root.join(ASSETS)
+    }
+
     pub fn assets_dir(&self) -> Result<PathBuf> {
         check_dir(&self.root, ASSETS, true)
     }

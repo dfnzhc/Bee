@@ -50,6 +50,11 @@ struct Session {
 }
 
 impl Session {
+    fn is_project(&self, project: &SceneProject) -> bool {
+        self.project.root() == project.root()
+            && self.project.manifest().project_id == project.manifest().project_id
+    }
+
     fn dirty(&self, bee: &Bee) -> bool {
         let saved = &self.saved.content;
         self.start_camera != saved.start_camera
@@ -227,31 +232,15 @@ impl Workbench {
             return;
         }
         self.projects.as_mut().unwrap().busy = true;
-        #[cfg(not(test))]
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(title.into()),
-        });
-        // GPUI 的测试平台仅实现单路径选择。
-        #[cfg(test)]
-        let receiver = cx.prompt_for_new_path(std::path::Path::new(title), None);
+        let prompt = super::prompt_folder(cx, title);
         cx.spawn_in(window, async move |view, cx| {
-            #[cfg(not(test))]
-            let result = receiver
-                .await
-                .map(|result| result.map(|paths| paths.and_then(|paths| paths.into_iter().next())));
-            #[cfg(test)]
-            let result = receiver.await;
+            let result = prompt.await;
             let _ = view.update_in(cx, |this, window, cx| {
                 this.projects.as_mut().unwrap().busy = false;
                 match result {
-                    Ok(Ok(Some(path))) => chosen(this, path, window, cx),
-                    Ok(Ok(None)) => {}
-                    error => {
-                        this.project_notice(Err(format!("Folder selection failed: {error:?}")), cx)
-                    }
+                    Ok(Some(path)) => chosen(this, path, window, cx),
+                    Ok(None) => {}
+                    Err(error) => this.project_notice(Err(error), cx),
                 }
             });
         })
@@ -364,6 +353,7 @@ impl Workbench {
         self.leave_scene(
             |this, window, cx| {
                 this.projects.as_mut().unwrap().session = None;
+                this.set_files_project(None, cx);
                 this.clear_selection(cx);
                 this.bee.update(cx, |bee, cx| {
                     bee.viewport.set_active(false, &bee.state, window, cx);
@@ -385,6 +375,12 @@ impl Workbench {
         self.selection.update(cx, |selection, cx| {
             selection.clear();
             cx.notify();
+        });
+    }
+
+    fn set_files_project(&self, assets: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.panels[super::PanelKind::Files as usize].update(cx, |panel, cx| {
+            panel.files.set_project(assets, cx);
         });
     }
 
@@ -453,9 +449,10 @@ impl Workbench {
         match self.prepare_scene(project, id, cx) {
             Ok((saved, prepared)) => {
                 // 同一场景已经打开时保留内存编辑，避免换回提示前读到的旧版本。
-                if self.active_session().is_some_and(|session| {
-                    session.saved.id() == id && session.project.root() == project.root()
-                }) {
+                if self
+                    .active_session()
+                    .is_some_and(|session| session.saved.id() == id && session.is_project(project))
+                {
                     let result = opened.map_or(Ok(()), |opened| {
                         self.projects.as_mut().unwrap().remember(opened.recent())
                     });
@@ -544,6 +541,16 @@ impl Workbench {
         let scene_version = prepared.state.versions().scene;
         let recent = opened.as_ref().map(OpenProject::recent);
         if let Some(opened) = opened {
+            if self
+                .active_session()
+                .is_none_or(|session| !session.is_project(&opened.project))
+            {
+                let assets = opened
+                    .project
+                    .assets_dir()
+                    .unwrap_or_else(|_| opened.project.assets_path());
+                self.set_files_project(Some(assets), cx);
+            }
             self.projects.as_mut().unwrap().session = Some(Session {
                 project: opened.project,
                 saved,

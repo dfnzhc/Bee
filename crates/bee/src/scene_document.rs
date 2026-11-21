@@ -48,6 +48,14 @@ impl SceneDocument {
     }
 
     pub fn prepare(&self, path_unavailable: Option<String>) -> Result<PreparedScene, String> {
+        self.prepare_with_previous(path_unavailable, None)
+    }
+
+    pub fn prepare_with_previous(
+        &self,
+        path_unavailable: Option<String>,
+        previous: Option<&PreparedFlow>,
+    ) -> Result<PreparedScene, String> {
         self.validate_scene()?;
         let flow = RenderFlow::from_saved(self.applied_flow.clone(), self.draft_flow.clone())?;
         let (source, _) = self.applied_flow.display_source()?;
@@ -57,9 +65,9 @@ impl SceneDocument {
             // 只替换执行时的源节点，保留文档的生效流程、草稿与曝光。
             let mut raster = self.applied_flow.clone();
             *raster.module_mut(source).unwrap() = Module::Rasterization;
-            PreparedFlow::prepare(&raster, None)?
+            PreparedFlow::prepare(&raster, previous)?
         } else {
-            PreparedFlow::prepare(&self.applied_flow, None)?
+            PreparedFlow::prepare(&self.applied_flow, previous)?
         };
         let state = SceneState::new(
             self.scene.clone(),
