@@ -3,6 +3,9 @@ name = "bee"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+storage-test-checkpoints = []
+
 [dependencies]
 async-channel = "2.5"
 bee-renderer = { path = "../renderer" }

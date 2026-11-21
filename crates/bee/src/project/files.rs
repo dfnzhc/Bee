@@ -130,11 +130,14 @@ pub(super) fn stage(path: &Path, bytes: &[u8]) -> Result<NamedTempFile> {
             .suffix(".tmp")
             .tempfile_in(path.parent().unwrap()),
     )?;
-    #[cfg(all(test, windows))]
+    #[cfg(all(
+        windows,
+        any(test, all(debug_assertions, feature = "storage-test-checkpoints"))
+    ))]
     let bytes = {
         let (first, rest) = bytes.split_at(bytes.len() / 2);
         io_at(temp.path(), temp.as_file().write_all(first))?;
-        super::tests::checkpoint("during-write");
+        super::test_writer::checkpoint("during-write");
         rest
     };
     io_at(temp.path(), temp.as_file().write_all(bytes))?;

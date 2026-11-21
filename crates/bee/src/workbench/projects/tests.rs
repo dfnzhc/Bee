@@ -7,14 +7,113 @@ use gpui::{
 use gpui_component::Root;
 use std::path::Path;
 
-struct Editor<'a> {
+#[cfg(all(windows, debug_assertions, feature = "storage-test-checkpoints"))]
+mod interruption {
+    use super::*;
+    use bee::project::test_writer::{PausedWriter, CHILD_ROOT};
+    use bee_renderer::Module;
+
+    #[test]
+    fn workbench_scene_writer_subprocess() {
+        let Some(root) = std::env::var_os(CHILD_ROOT) else {
+            return;
+        };
+        let mut app = TestAppContext::single();
+        let mut editor = Editor::new(&mut app, None);
+        editor.open(Path::new(&root));
+        assert!(editor.current().is_some());
+        let bee = editor.cx.update(|_, cx| editor.view.read(cx).bee.clone());
+        bee.update(editor.cx, |bee, cx| {
+            let mut camera = bee.state.camera();
+            assert!(camera.orbit(50.0, 15.0));
+            assert!(bee.state.set_camera(camera));
+            cx.notify();
+        });
+        editor.edit_draft();
+        editor.menu("scene-menu", "capture-start-camera");
+        assert!(editor.dirty());
+        editor.keys("ctrl-s");
+        assert_eq!(editor.notice(), "Scene saved");
+    }
+
+    #[test]
+    fn windows_workbench_save_interruption() {
+        let previous = SceneDocument::builtin();
+        let mut edited = previous.clone();
+        assert!(edited.start_camera.orbit(50.0, 15.0));
+        edited.draft_flow.add(Module::Rasterization);
+
+        for (phase, expected) in [
+            ("during-write", &previous),
+            ("before-replace", &previous),
+            ("after-replace", &edited),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let project = project(directory.path(), "Interrupted save");
+            let id = project.manifest().startup_scene;
+            PausedWriter::start(
+                directory.path(),
+                phase,
+                "workbench::projects::tests::interruption::workbench_scene_writer_subprocess",
+                false,
+            )
+            .stop();
+
+            let mut app = TestAppContext::single();
+            let mut editor = Editor::new(&mut app, None);
+            let assert_loaded = |editor: &mut Editor, document: &SceneDocument| {
+                assert_eq!(editor.current(), Some(id), "{phase}");
+                assert!(!editor.dirty(), "{phase}");
+                editor.cx.update(|_, cx| {
+                    let view = editor.view.read(cx);
+                    let bee = view.bee.read(cx);
+                    assert_eq!(&view.active_session().unwrap().saved.content, document);
+                    assert_eq!(bee.state.camera(), document.start_camera);
+                    assert_eq!(bee.viewport.flow.draft(), &document.draft_flow);
+                });
+            };
+            editor.open(directory.path());
+            assert_loaded(&mut editor, expected);
+            println!(
+                "{phase}: reopened the complete {} version",
+                if expected == &previous {
+                    "previous"
+                } else {
+                    "new"
+                }
+            );
+
+            if phase == "after-replace" {
+                editor.menu("file-menu", "file-close-project");
+                fs::write(project.scene_path(id).unwrap(), b"damaged").unwrap();
+                editor.open(directory.path());
+                assert_eq!(editor.current(), None);
+                editor.click("restore-backup");
+                editor.respond("Restore Backup");
+                assert_loaded(&mut editor, &previous);
+                assert_eq!(project.read_scene(id).unwrap().content, previous);
+                println!("{phase}: restored the previous version through the workbench");
+            }
+        }
+    }
+}
+
+pub(crate) struct Editor<'a> {
     root: Entity<Root>,
     view: Entity<Workbench>,
-    cx: &'a mut VisualTestContext,
+    pub(crate) cx: &'a mut VisualTestContext,
 }
 
 impl<'a> Editor<'a> {
     fn new(app: &'a mut TestAppContext, settings: Option<PathBuf>) -> Self {
+        Self::with_bee(app, settings, Bee::failure("test device".into()))
+    }
+
+    pub(crate) fn with_bee(
+        app: &'a mut TestAppContext,
+        settings: Option<PathBuf>,
+        bee: Bee,
+    ) -> Self {
         app.update(|cx| {
             gpui_component::init(cx);
             init_theme(cx);
@@ -26,7 +125,7 @@ impl<'a> Editor<'a> {
         });
         let mut view = None;
         let (root, cx) = app.add_window_view(|window, cx| {
-            let bee = cx.new(|_| Bee::failure("test device".into()));
+            let bee = cx.new(|_| bee);
             let workbench = cx.new(|cx| {
                 Workbench::with_projects(bee, Some(Projects::with_settings(settings)), window, cx)
             });
@@ -43,7 +142,11 @@ impl<'a> Editor<'a> {
         editor
     }
 
-    fn draw(&mut self) {
+    pub(crate) fn bee(&mut self) -> Entity<Bee> {
+        self.cx.update(|_, cx| self.view.read(cx).bee.clone())
+    }
+
+    pub(crate) fn draw(&mut self) {
         let dimensions = self.cx.update(|window, _| window.viewport_size());
         self.cx.draw(point(px(0.0), px(0.0)), dimensions, |_, _| {
             self.root.clone()
@@ -51,7 +154,7 @@ impl<'a> Editor<'a> {
         self.cx.run_until_parked();
     }
 
-    fn click(&mut self, selector: &'static str) {
+    pub(crate) fn click(&mut self, selector: &'static str) {
         let bounds = self
             .cx
             .debug_bounds(selector)
@@ -60,7 +163,7 @@ impl<'a> Editor<'a> {
         self.draw();
     }
 
-    fn menu(&mut self, trigger: &'static str, item: &'static str) {
+    pub(crate) fn menu(&mut self, trigger: &'static str, item: &'static str) {
         self.click(trigger);
         self.click(item);
     }
@@ -77,7 +180,7 @@ impl<'a> Editor<'a> {
         self.draw();
     }
 
-    fn open(&mut self, path: &Path) {
+    pub(crate) fn open(&mut self, path: &Path) {
         if self.current().is_some() {
             self.menu("file-menu", "file-open-project");
         } else {
@@ -86,7 +189,7 @@ impl<'a> Editor<'a> {
         self.folder(Some(path));
     }
 
-    fn respond(&mut self, answer: &str) {
+    pub(crate) fn respond(&mut self, answer: &str) {
         self.cx.cx.simulate_prompt_answer(answer);
         self.draw();
     }
@@ -127,7 +230,7 @@ impl<'a> Editor<'a> {
     }
 
     fn edit_draft(&mut self) {
-        let bee = self.cx.update(|_, cx| self.view.read(cx).bee.clone());
+        let bee = self.bee();
         bee.update(self.cx, |bee, cx| {
             bee.viewport
                 .flow
@@ -321,6 +424,100 @@ fn damaged_startup_offers_an_alternative_and_confirmed_backup_recovery() {
     assert_eq!(editor.current(), Some(startup));
     assert_eq!(project.read_scene(startup).unwrap().content, original);
     assert_eq!(project.read_backup(startup).unwrap().content(), &original);
+}
+
+#[cfg(windows)]
+#[test]
+fn moved_project_restores_both_scenes_and_assets() {
+    use bee_renderer::Module;
+
+    let source = tempfile::tempdir().unwrap();
+    let destination = tempfile::tempdir().unwrap();
+    let mut app = TestAppContext::single();
+    let mut editor = Editor::new(&mut app, None);
+    editor.click("new-project");
+    editor.folder(Some(source.path()));
+    editor.form_name("Studio");
+    editor.click("confirm-project-form");
+    let root = source.path().join("Studio");
+    fs::create_dir(root.join("Assets").join("Textures")).unwrap();
+    let example = editor.current().unwrap();
+    let bee = editor.cx.update(|_, cx| editor.view.read(cx).bee.clone());
+
+    let edit_and_save = |editor: &mut Editor, orbit, exposure| {
+        let document = bee.update_in(editor.cx, |bee, window, cx| {
+            let mut camera = bee.state.camera();
+            assert!(camera.orbit(orbit, 10.0));
+            assert!(bee.state.set_camera(camera));
+            let flow = &mut bee.viewport.flow;
+            let tone = flow
+                .draft()
+                .nodes()
+                .find_map(|(id, node)| matches!(node, Module::ToneMapping { .. }).then_some(id))
+                .unwrap();
+            *flow.draft_mut().module_mut(tone).unwrap() = Module::ToneMapping {
+                exposure_ev: exposure,
+            };
+            bee.viewport.apply_flow(&mut bee.state, window, cx);
+            assert_eq!(bee.state.snapshot().display.exposure_ev, exposure);
+            let flow = &mut bee.viewport.flow;
+            *flow.draft_mut().module_mut(tone).unwrap() = Module::ToneMapping {
+                exposure_ev: exposure * 2.0,
+            };
+            cx.notify();
+            SceneDocument {
+                scene: bee.state.scene().clone(),
+                start_camera: camera,
+                render: bee.state.snapshot().render,
+                applied_flow: flow.active().clone(),
+                draft_flow: flow.draft().clone(),
+            }
+        });
+        editor.draw();
+        editor.menu("scene-menu", "capture-start-camera");
+        assert!(editor.dirty());
+        editor.keys("ctrl-s");
+        assert!(!editor.dirty());
+        document
+    };
+    let saved_example = edit_and_save(&mut editor, 30.0, 0.5);
+    assert_eq!(saved_example.scene, SceneDocument::builtin().scene);
+    editor.menu("scene-menu", "new-scene");
+    editor.form_name("Blank");
+    editor.click("scene-template");
+    editor.keys("down enter");
+    editor.click("confirm-project-form");
+    let blank = editor.current().unwrap();
+    let saved_blank = edit_and_save(&mut editor, -45.0, -0.5);
+    assert_eq!(saved_blank.scene, SceneDocument::blank().scene);
+    editor.menu("scene-menu", "set-startup-scene");
+    editor.menu("file-menu", "file-close-project");
+    let moved = destination.path().join("Relocated Studio");
+    fs::rename(&root, &moved).unwrap();
+
+    let assert_restored = |editor: &mut Editor, id, saved: &SceneDocument| {
+        assert_eq!(editor.current(), Some(id));
+        assert!(!editor.dirty());
+        editor.cx.update(|_, cx| {
+            let bee = bee.read(cx);
+            assert_eq!(bee.state.scene(), &saved.scene);
+            assert_eq!(bee.state.camera(), saved.start_camera);
+            assert_eq!(bee.state.snapshot().render, saved.render);
+            assert_eq!(bee.viewport.flow.active(), &saved.applied_flow);
+            assert_eq!(bee.viewport.flow.draft(), &saved.draft_flow);
+        });
+    };
+    editor.open(&moved);
+    assert_restored(&mut editor, blank, &saved_blank);
+    editor.menu("scene-menu", "open-scene-0");
+    assert_restored(&mut editor, example, &saved_example);
+    editor.click("drawer-files");
+    editor.cx.update(|_, cx| {
+        let panel = &editor.view.read(cx).panels[super::super::PanelKind::Files as usize];
+        let assets = moved.join("Assets").canonicalize().unwrap();
+        assert_eq!(panel.read(cx).files.path(), Some(assets.as_path()));
+    });
+    assert!(editor.cx.debug_bounds("files-folder-0").is_some());
 }
 
 #[test]

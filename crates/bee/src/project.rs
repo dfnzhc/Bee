@@ -1,5 +1,12 @@
 mod files;
 
+#[cfg(all(
+    windows,
+    any(test, all(debug_assertions, feature = "storage-test-checkpoints"))
+))]
+#[doc(hidden)]
+pub mod test_writer;
+
 #[cfg(test)]
 mod tests;
 
@@ -273,14 +280,20 @@ impl<C: SceneContent> Project<C> {
         let bytes = encode_scene(&path, scene.id, &scene.content)?;
         let temp = stage(&path, &bytes)?;
 
-        #[cfg(all(test, windows))]
-        tests::checkpoint("before-replace");
+        #[cfg(all(
+            windows,
+            any(test, all(debug_assertions, feature = "storage-test-checkpoints"))
+        ))]
+        test_writer::checkpoint("before-replace");
         self.check_manifest()?;
         files::check_file(&backup)?;
         check_unchanged(&path, Some(&scene.saved))?;
         files::replace_scene(temp, &path, &backup)?;
-        #[cfg(all(test, windows))]
-        tests::checkpoint("after-replace");
+        #[cfg(all(
+            windows,
+            any(test, all(debug_assertions, feature = "storage-test-checkpoints"))
+        ))]
+        test_writer::checkpoint("after-replace");
         scene.saved = bytes;
         Ok(())
     }

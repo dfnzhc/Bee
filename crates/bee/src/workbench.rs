@@ -22,6 +22,9 @@ mod files;
 mod projects;
 mod scene;
 
+#[cfg(test)]
+pub(crate) use projects::tests::Editor as ProjectEditor;
+
 const BACKGROUND: u32 = 0x1b1f20;
 const PANEL: u32 = 0x24292a;
 const BORDER: u32 = 0x454e4c;

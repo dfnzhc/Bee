@@ -1,5 +1,8 @@
 mod queue;
 
+#[cfg(test)]
+mod project_acceptance;
+
 use crate::flow_editor::FlowEditor;
 use crate::Bee;
 use bee::scene_document::{PreparedScene, SceneDocument};

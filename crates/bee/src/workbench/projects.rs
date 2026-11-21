@@ -1,7 +1,7 @@
 mod ui;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use super::Workbench;
 use crate::Bee;

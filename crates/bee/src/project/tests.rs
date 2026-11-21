@@ -1,3 +1,5 @@
+#[cfg(windows)]
+use super::test_writer::{PausedWriter, CHILD_EXPECT_CONFLICT, CHILD_ROOT};
 use super::*;
 use tempfile::{tempdir, TempDir};
 
@@ -448,25 +450,7 @@ fn manifest_replace_failure_leaves_existing_manifest_and_scene_files() {
 }
 
 #[cfg(windows)]
-const CHILD_ROOT: &str = "BEE_STORAGE_TEST_CHILD_ROOT";
-#[cfg(windows)]
-const CHILD_SIGNAL: &str = "BEE_STORAGE_TEST_CHILD_SIGNAL";
-#[cfg(windows)]
-const CHILD_PHASE: &str = "BEE_STORAGE_TEST_CHILD_PHASE";
-#[cfg(windows)]
-const CHILD_EXPECT_CONFLICT: &str = "BEE_STORAGE_TEST_CHILD_EXPECT_CONFLICT";
-
-#[cfg(windows)]
-pub(super) fn checkpoint(phase: &str) {
-    if std::env::var(CHILD_PHASE).as_deref() != Ok(phase) {
-        return;
-    }
-    let signal = PathBuf::from(std::env::var_os(CHILD_SIGNAL).unwrap());
-    fs::File::create(signal.join("paused")).unwrap();
-    while !signal.join("continue").exists() {
-        std::thread::park_timeout(std::time::Duration::from_millis(10));
-    }
-}
+const STORAGE_WRITER_TEST: &str = "project::tests::scene_writer_subprocess";
 
 #[cfg(windows)]
 #[test]
@@ -488,85 +472,6 @@ fn scene_writer_subprocess() {
 }
 
 #[cfg(windows)]
-struct PausedWriter {
-    process: std::process::Child,
-    signal: TempDir,
-}
-
-#[cfg(windows)]
-impl PausedWriter {
-    fn start(root: &Path, phase: &str, expect_conflict: bool) -> Self {
-        use std::os::windows::process::CommandExt;
-        use std::process::{Command, Stdio};
-        use std::time::{Duration, Instant};
-
-        let signal = tempdir().unwrap();
-        let mut command = Command::new(std::env::current_exe().unwrap());
-        command
-            .args([
-                "--exact",
-                "project::tests::scene_writer_subprocess",
-                "--nocapture",
-            ])
-            .env(CHILD_ROOT, root)
-            .env(CHILD_SIGNAL, signal.path())
-            .env(CHILD_PHASE, phase)
-            .env_remove(CHILD_EXPECT_CONFLICT)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        if expect_conflict {
-            command.env(CHILD_EXPECT_CONFLICT, "1");
-        }
-        let mut writer = Self {
-            process: command.spawn().unwrap(),
-            signal,
-        };
-        let deadline = Instant::now() + Duration::from_secs(15);
-        while !writer.signal.path().join("paused").exists() {
-            assert!(
-                writer.process.try_wait().unwrap().is_none(),
-                "{phase}: child exited early"
-            );
-            assert!(
-                Instant::now() < deadline,
-                "{phase}: child did not reach checkpoint"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        writer
-    }
-
-    fn stop(&mut self) {
-        self.process.kill().unwrap();
-        assert!(!self.process.wait().unwrap().success());
-    }
-
-    fn resume(&mut self) {
-        use std::time::{Duration, Instant};
-
-        fs::File::create(self.signal.path().join("continue")).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            if let Some(status) = self.process.try_wait().unwrap() {
-                assert!(status.success(), "{status}");
-                break;
-            }
-            assert!(Instant::now() < deadline, "child did not finish");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-}
-
-#[cfg(windows)]
-impl Drop for PausedWriter {
-    fn drop(&mut self) {
-        let _ = self.process.kill();
-        let _ = self.process.wait();
-    }
-}
-
-#[cfg(windows)]
 #[test]
 fn windows_process_interruption_preserves_commits_and_ignores_temporary_files() {
     for (phase, revision, previous) in [
@@ -577,7 +482,7 @@ fn windows_process_interruption_preserves_commits_and_ignores_temporary_files() 
         let (_dir, mut project, id) = project();
         save(&project, id, 2);
         let path = project.scene_path(id).unwrap();
-        let mut writer = PausedWriter::start(&project.root, phase, false);
+        let mut writer = PausedWriter::start(&project.root, phase, STORAGE_WRITER_TEST, false);
         let formal = fs::read(&path).unwrap();
         let backup = fs::read(backup_path(&path)).unwrap();
         let manifest = fs::read(project.root.join(MANIFEST)).unwrap();
@@ -637,7 +542,8 @@ fn windows_detects_external_changes_after_staging_without_touching_the_backup() 
     let path = project.scene_path(id).unwrap();
     let backup = backup_path(&path);
     let old_backup = fs::read(&backup).unwrap();
-    let mut writer = PausedWriter::start(&project.root, "before-replace", true);
+    let mut writer =
+        PausedWriter::start(&project.root, "before-replace", STORAGE_WRITER_TEST, true);
     let external = encode_scene(&path, id, &content(7)).unwrap();
     fs::write(&path, &external).unwrap();
     writer.resume();
