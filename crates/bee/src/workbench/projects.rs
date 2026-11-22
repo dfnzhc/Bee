@@ -208,7 +208,15 @@ impl Workbench {
 
     pub(super) fn save_project_scene(&mut self, cx: &mut Context<Self>) {
         if self.active_session().is_some() && !self.project_busy() {
-            let result = self.save_scene(cx).map(|()| Some("Scene saved".into()));
+            let result = self.save_scene(cx).map(|()| {
+                let session = self.active_session().unwrap();
+                let message = if self.bee.read(cx).state.camera() == session.start_camera {
+                    "Scene saved"
+                } else {
+                    "Scene saved. To keep this view, choose Set Current View as Start View in the scene menu and save again."
+                };
+                Some(message.into())
+            });
             self.project_notice(result, cx);
         }
     }
@@ -330,7 +338,6 @@ impl Workbench {
             |this, window, cx| {
                 this.projects.as_mut().unwrap().session = None;
                 this.set_files_project(None, cx);
-                this.clear_selection(cx);
                 this.bee.update(cx, |bee, cx| {
                     bee.viewport.set_active(false, &bee.state, window, cx);
                     let empty = bee
@@ -345,13 +352,6 @@ impl Workbench {
             window,
             cx,
         );
-    }
-
-    fn clear_selection(&self, cx: &mut Context<Self>) {
-        self.selection.update(cx, |selection, cx| {
-            selection.clear();
-            cx.notify();
-        });
     }
 
     fn set_files_project(&self, assets: Option<PathBuf>, cx: &mut Context<Self>) {
@@ -539,7 +539,6 @@ impl Workbench {
             session.start_camera = start_camera;
             session.scene_version = scene_version;
         }
-        self.clear_selection(cx);
         let viewport_is_visible = was_chooser && self.viewport_panel_visible(cx);
         self.bee.update(cx, |bee, cx| {
             bee.load_scene(prepared, window, cx);

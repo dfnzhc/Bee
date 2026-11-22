@@ -37,20 +37,42 @@ fn scene_document_round_trips_and_loads_as_runtime_state() {
     let mut document = SceneDocument::builtin();
     assert_eq!(document.scene, Scene::builtin());
     document.scene.environment = [0.01, 0.2, 0.3];
-    document.scene.instances[1].transform = Transform3::translation(0.4, 0.8, -0.9);
+    let untouched = document.scene.instances[2].clone();
+    assert_eq!(document.scene.instances[1].geometry, untouched.geometry);
     assert!(document.start_camera.orbit(25.0, -26.0));
     assert!(document.start_camera.zoom(35.0));
     document.render.max_path_bounces = 5;
     let mut project = project(root.path(), &document);
     let id = project.manifest().startup_scene;
+    let path = project.scene_path(id).unwrap();
+    let mut legacy: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(legacy["format_version"], json!(1));
+
+    // 第 1 版文件以矩阵直接存储绕 Z 轴旋转 90°、非等比缩放和位置。
+    let matrix = json!({
+        "m11": 0.0, "m12": 2.0, "m13": 0.0, "m14": 0.0,
+        "m21": -3.0, "m22": 0.0, "m23": 0.0, "m24": 0.0,
+        "m31": 0.0, "m32": 0.0, "m33": 0.5, "m34": 0.0,
+        "m41": 0.4, "m42": 0.8, "m43": -0.9, "m44": 1.0,
+        "_unit": null
+    });
+    legacy["content"]["scene"]["instances"][1]["transform"] = matrix;
+    fs::write(&path, legacy.to_string()).unwrap();
+    document.scene.instances[1].transform = Transform3::new(
+        0.0, 2.0, 0.0, 0.0, -3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.4, 0.8, -0.9, 1.0,
+    );
     let blank = SceneDocument::blank();
     let blank_id = project.new_scene("Blank", &blank).unwrap();
     drop(project);
 
     let reopened = Project::<SceneDocument>::open(root.path()).unwrap();
-    let loaded = reopened.read_scene(id).unwrap();
+    let mut loaded = reopened.read_scene(id).unwrap();
     assert_eq!(loaded.id(), id);
     assert_eq!(loaded.content, document);
+    assert_eq!(loaded.content.scene.instances[2], untouched);
+    reopened.save_scene(&mut loaded).unwrap();
+    let rewritten: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(rewritten, legacy);
     assert_eq!(reopened.read_scene(blank_id).unwrap().content, blank);
     let mut prepared = loaded.content.prepare(None).unwrap();
     let snapshot = prepared.state.snapshot();

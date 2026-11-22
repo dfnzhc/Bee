@@ -145,26 +145,36 @@ impl Workbench {
     }
 
     pub(in super::super) fn project_status(&self) -> Option<impl IntoElement> {
-        let (text, error) = self.projects.as_ref()?.notice.as_ref()?;
+        let projects = self.projects.as_ref()?;
+        let workspace = projects.session.is_some();
+        let notice = projects.notice.as_ref();
+        if !workspace && notice.is_none() {
+            return None;
+        }
+        let error = notice.is_some_and(|(_, error)| *error);
         Some(
             div()
                 .id("project-status")
                 .debug_selector(|| "project-status".into())
                 .flex_shrink_0()
+                // 保存提示不应改变工作台的画布尺寸并中断手柄拖动。
+                .when(workspace, |status| status.h(px(28.0)))
                 .max_h(px(88.0))
                 .overflow_y_scroll()
                 .px_3()
-                .py_1p5()
+                .py_1()
                 .border_t_1()
                 .border_color(rgb(BORDER))
-                .bg(rgb(if *error { ERROR_BG } else { PANEL }))
+                .bg(rgb(if error { ERROR_BG } else { PANEL }))
                 .text_size(px(12.0))
-                .text_color(rgb(if *error { ERROR } else { TEXT }))
-                .child(if *error {
-                    format!("Error: {text}")
-                } else {
-                    text.clone()
-                }),
+                .text_color(rgb(if error { ERROR } else { TEXT }))
+                .children(notice.map(|(text, _)| {
+                    if error {
+                        format!("Error: {text}")
+                    } else {
+                        text.clone()
+                    }
+                })),
         )
     }
 

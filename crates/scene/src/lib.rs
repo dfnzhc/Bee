@@ -7,6 +7,7 @@ use std::sync::Arc;
 pub type Point3 = Point3D<f32>;
 pub type Vector3 = Vector3D<f32>;
 pub type Transform3 = Transform3D<f32>;
+pub type Angle = euclid::Angle<f32>;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Vertex {
@@ -46,21 +47,24 @@ pub struct Instance {
 
 impl Instance {
     pub fn inverse_transform(&self) -> Result<Transform3, &'static str> {
-        let transform = self.transform;
-        if !transform.to_array().into_iter().all(f32::is_finite)
-            || transform.m14 != 0.0
-            || transform.m24 != 0.0
-            || transform.m34 != 0.0
-            || transform.m44 != 1.0
-            || !transform.determinant().is_finite()
-        {
-            return Err("invalid instance transform");
-        }
-        transform
-            .inverse()
-            .filter(|inverse| inverse.to_array().into_iter().all(f32::is_finite))
-            .ok_or("non-invertible instance transform")
+        inverse_instance_transform(self.transform)
     }
+}
+
+pub fn inverse_instance_transform(transform: Transform3) -> Result<Transform3, &'static str> {
+    if !transform.to_array().into_iter().all(f32::is_finite)
+        || transform.m14 != 0.0
+        || transform.m24 != 0.0
+        || transform.m34 != 0.0
+        || transform.m44 != 1.0
+        || !transform.determinant().is_finite()
+    {
+        return Err("invalid instance transform");
+    }
+    transform
+        .inverse()
+        .filter(|inverse| inverse.to_array().into_iter().all(f32::is_finite))
+        .ok_or("non-invertible instance transform")
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -194,6 +198,21 @@ impl SceneState {
         self.scene = Arc::new(scene);
         increment(&mut self.versions.scene);
         true
+    }
+
+    pub fn set_instance_transform(
+        &mut self,
+        index: usize,
+        transform: Transform3,
+    ) -> Result<bool, &'static str> {
+        let instance = self.scene.instances.get(index).ok_or("missing instance")?;
+        inverse_instance_transform(transform)?;
+        if instance.transform == transform {
+            return Ok(false);
+        }
+        Arc::make_mut(&mut self.scene).instances[index].transform = transform;
+        increment(&mut self.versions.scene);
+        Ok(true)
     }
 
     pub fn set_camera(&mut self, camera: Camera) -> bool {

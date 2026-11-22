@@ -1,4 +1,5 @@
 pub(crate) mod flow_editor;
+mod transform;
 mod viewport;
 mod workbench;
 
@@ -11,7 +12,9 @@ use gpui::{
     KeyBinding, Window, WindowBounds, WindowOptions,
 };
 use std::sync::Arc;
+use transform::{InstanceKey, TransformEdit};
 use viewport::Viewport;
+use workbench::scene::Item;
 use workbench::theme::{CONTENT, ERROR, MUTED, TEXT};
 use workbench::Workbench;
 
@@ -20,6 +23,8 @@ actions!(bee, [FocusNext, FocusPrevious, SaveScene]);
 pub(crate) struct Bee {
     viewport: Viewport,
     state: SceneState,
+    selection: Option<(u64, Item)>,
+    transform: Option<TransformEdit>,
     lines: Vec<String>,
     failed: bool,
     console: workbench::console::Console,
@@ -122,16 +127,79 @@ impl Bee {
                 FlowEditor::new(scene.flow, scene.preview, scene.preview_reason),
             ),
             state: scene.state,
+            selection: None,
+            transform: None,
             lines,
             console,
         })
     }
 
     fn load_scene(&mut self, scene: PreparedScene, window: &mut Window, cx: &mut Context<Self>) {
+        self.selection = None;
+        self.transform = None;
         self.state = scene.state;
         let flow = FlowEditor::new(scene.flow, scene.preview, scene.preview_reason);
         self.viewport.load_flow(flow, &self.state, window, cx);
         cx.notify();
+    }
+
+    fn selected(&self) -> Option<Item> {
+        self.selection.and_then(|(generation, item)| {
+            (generation == self.viewport.scene_generation && item.exists(&self.state))
+                .then_some(item)
+        })
+    }
+
+    fn select(&mut self, generation: u64, item: Option<Item>, cx: &mut Context<Self>) {
+        if !self.viewport.is_editing()
+            && generation == self.viewport.scene_generation
+            && item.is_none_or(|item| item.exists(&self.state))
+            && self.selected() != item
+        {
+            self.selection = item.map(|item| (generation, item));
+            self.transform = None;
+            cx.notify();
+        }
+    }
+
+    fn selected_instance(&self) -> Option<InstanceKey> {
+        let Item::Instance(index) = self.selected()? else {
+            return None;
+        };
+        Some(InstanceKey {
+            generation: self.viewport.scene_generation,
+            index,
+        })
+    }
+
+    fn selected_transform(&self) -> Option<(InstanceKey, TransformEdit)> {
+        let key = self.selected_instance()?;
+        let matrix = self.state.scene().instances[key.index].transform;
+        let edit = self
+            .transform
+            .filter(|edit| edit.matrix == matrix)
+            .unwrap_or_else(|| TransformEdit::from_matrix(matrix));
+        Some((key, edit))
+    }
+
+    fn commit_transform(
+        &mut self,
+        key: InstanceKey,
+        edit: TransformEdit,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, &'static str> {
+        if self.selected_instance() != Some(key) {
+            return Err("The selection has changed.");
+        }
+        if self.viewport.is_editing() {
+            return Err("Finish the viewport drag first.");
+        }
+        let changed = self.state.set_instance_transform(key.index, edit.matrix)?;
+        if changed {
+            self.transform = Some(edit);
+            cx.notify();
+        }
+        Ok(changed)
     }
 }
 
@@ -166,7 +234,10 @@ impl Render for Bee {
                     .min_h_0()
                     .gap_4()
                     // 并排显示视口和设备报告。
-                    .child(self.viewport.render(&self.state, window, cx))
+                    .child(
+                        self.viewport
+                            .render(&self.state, self.selected_transform(), window, cx),
+                    )
                     .child(
                         div()
                             .id("device-info")

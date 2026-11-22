@@ -376,7 +376,6 @@ impl Files {
 
 #[cfg(test)]
 mod tests {
-    use super::super::scene;
     use super::*;
     use crate::Bee;
     use gpui::{point, px, size, Modifiers};
@@ -416,8 +415,7 @@ mod tests {
         });
         let (panel, cx) = app.add_window_view(|_, cx| {
             let bee = cx.new(|_| Bee::failure("test device".into()));
-            let selection = cx.new(|_| scene::Selection::default());
-            WorkbenchPanel::new(super::super::PanelKind::Files, bee, selection, cx)
+            WorkbenchPanel::new(super::super::PanelKind::Files, bee, cx)
         });
         let dimensions = size(px(960.0), px(640.0));
         cx.simulate_resize(dimensions);
@@ -490,8 +488,7 @@ mod tests {
         let mut app = gpui::TestAppContext::single();
         let panel = app.new(|cx| {
             let bee = cx.new(|_| Bee::failure("test device".into()));
-            let selection = cx.new(|_| scene::Selection::default());
-            WorkbenchPanel::new(super::super::PanelKind::Files, bee, selection, cx)
+            WorkbenchPanel::new(super::super::PanelKind::Files, bee, cx)
         });
         panel.update(&mut app, |panel, cx| {
             assert!(panel.files.path.is_none());
@@ -566,8 +563,7 @@ mod tests {
         let mut app = gpui::TestAppContext::single();
         let panel = app.new(|cx| {
             let bee = cx.new(|_| Bee::failure("test device".into()));
-            let selection = cx.new(|_| scene::Selection::default());
-            WorkbenchPanel::new(super::super::PanelKind::Files, bee, selection, cx)
+            WorkbenchPanel::new(super::super::PanelKind::Files, bee, cx)
         });
         panel.update(&mut app, |panel, cx| {
             let files = &mut panel.files;

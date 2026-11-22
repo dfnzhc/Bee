@@ -1,6 +1,6 @@
 use super::{render_image, Extent, RenderImage, TestImage};
 use bee_renderer::{FrameSlot, PreparedFlow, ViewportRenderer};
-use bee_scene::RenderSnapshot;
+use bee_scene::{RenderSnapshot, Transform3};
 use bee_vulkan::{profile, Backend};
 use gpui::BackgroundExecutor;
 use std::sync::{Arc, Mutex};
@@ -15,10 +15,32 @@ pub(super) struct Request {
     pub flow: PreparedFlow,
     pub extent: Extent,
     pub generation: u64,
+    pub scene_generation: u64,
+    pub preview: Option<Preview>,
     pub history_epoch: u64,
     pub accumulate: bool,
     #[cfg(test)]
     pub delay: Option<Duration>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Preview {
+    pub gesture: u64,
+    pub index: usize,
+    pub transform: Transform3,
+}
+
+impl Request {
+    fn apply_preview(&mut self) {
+        let Some(preview) = self.preview else {
+            return;
+        };
+        // 合并输入后才构造预览快照，重复采样沿用同一个场景。
+        if self.snapshot.scene.instances[preview.index].transform != preview.transform {
+            Arc::make_mut(&mut self.snapshot.scene).instances[preview.index].transform =
+                preview.transform;
+        }
+    }
 }
 
 pub(super) struct Completed {
@@ -135,13 +157,14 @@ async fn run(
                 None
             }
         };
-        let Some((request, mut slot, revision)) = work else {
+        let Some((mut request, mut slot, revision)) = work else {
             if requests.recv().await.is_err() {
                 break;
             }
             continue;
         };
         sequence += 1;
+        request.apply_preview();
         let pending = renderer.submit(
             &backend,
             &request.flow,

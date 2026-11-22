@@ -251,8 +251,7 @@ mod tests {
         });
         let (panel, cx) = app.add_window_view(|_, cx| {
             let bee = cx.new(|_| Bee::new());
-            let selection = cx.new(|_| super::super::scene::Selection::default());
-            super::super::WorkbenchPanel::new(super::super::PanelKind::Console, bee, selection, cx)
+            super::super::WorkbenchPanel::new(super::super::PanelKind::Console, bee, cx)
         });
         let count = cx.update(|_, cx| {
             let bee = panel.read(cx).bee.read(cx);

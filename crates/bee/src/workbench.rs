@@ -21,7 +21,7 @@ use std::sync::Arc;
 pub(crate) mod console;
 mod files;
 mod projects;
-mod scene;
+pub(crate) mod scene;
 pub(crate) mod theme;
 
 pub(crate) use theme::init_theme;
@@ -118,21 +118,16 @@ impl PanelKind {
 struct WorkbenchPanel {
     kind: PanelKind,
     bee: Entity<Bee>,
-    selection: Entity<scene::Selection>,
     focus: FocusHandle,
     tab: Option<WeakEntity<TabPanel>>,
     zoom_subscription: Option<Subscription>,
     tab_zoomed: bool,
     files: files::Files,
+    transform_fields: Option<scene::TransformFields>,
 }
 
 impl WorkbenchPanel {
-    fn new(
-        kind: PanelKind,
-        bee: Entity<Bee>,
-        selection: Entity<scene::Selection>,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn new(kind: PanelKind, bee: Entity<Bee>, cx: &mut Context<Self>) -> Self {
         if kind == PanelKind::Viewport {
             cx.subscribe(&bee, |_, _, _: &super::viewport::ViewportChanged, cx| {
                 cx.notify()
@@ -140,9 +135,6 @@ impl WorkbenchPanel {
             .detach();
         }
         cx.observe(&bee, |_, _, cx| cx.notify()).detach();
-        if matches!(kind, PanelKind::Scene | PanelKind::Properties) {
-            cx.observe(&selection, |_, _, cx| cx.notify()).detach();
-        }
         if kind == PanelKind::Console {
             // 消息统一在界面线程收取；面板关闭后仍保留有界历史。
             cx.spawn(async move |panel, cx| loop {
@@ -165,12 +157,12 @@ impl WorkbenchPanel {
         Self {
             kind,
             bee,
-            selection,
             focus: cx.focus_handle(),
             tab: None,
             zoom_subscription: None,
             tab_zoomed: false,
             files: files::Files::default(),
+            transform_fields: None,
         }
     }
 
@@ -215,25 +207,23 @@ impl Panel for WorkbenchPanel {
 
     fn title_suffix(
         &mut self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
-        match self.kind {
-            PanelKind::Viewport => Some(self.bee.update(cx, |bee, cx| {
-                bee.viewport.toolbar(window, cx).into_any_element()
-            })),
-            PanelKind::Properties => Some(
-                div()
-                    .px_1p5()
-                    .rounded_sm()
-                    .bg(rgb(HOVER))
-                    .text_size(px(11.0))
-                    .text_color(rgb(MUTED))
-                    .child("Read only")
-                    .into_any_element(),
-            ),
-            _ => None,
-        }
+        (self.kind == PanelKind::Properties
+            && matches!(
+                self.bee.read(cx).selected(),
+                Some(scene::Item::Camera | scene::Item::Light(_))
+            ))
+        .then(|| {
+            div()
+                .px_1p5()
+                .rounded_sm()
+                .bg(rgb(HOVER))
+                .text_size(px(11.0))
+                .text_color(rgb(MUTED))
+                .child("Read only")
+        })
     }
 
     fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -330,17 +320,8 @@ impl Render for WorkbenchPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let kind = self.kind;
         let content = match kind {
-            PanelKind::Scene => scene::scene_list(
-                &self.bee.read(cx).state,
-                self.selection.read(cx),
-                self.bee.clone(),
-                self.selection.clone(),
-            )
-            .into_any_element(),
-            PanelKind::Properties => {
-                scene::properties(&self.bee.read(cx).state, self.selection.read(cx), cx)
-                    .into_any_element()
-            }
+            PanelKind::Scene => scene::scene_list(self.bee.clone(), cx).into_any_element(),
+            PanelKind::Properties => self.render_properties(window, cx).into_any_element(),
             PanelKind::Files => self.files.render(cx).into_any_element(),
             PanelKind::Console => self
                 .bee
@@ -349,10 +330,12 @@ impl Render for WorkbenchPanel {
                 .render(self.bee.clone())
                 .into_any_element(),
             _ => self.bee.update(cx, |bee, cx| match kind {
-                PanelKind::Viewport => bee
-                    .viewport
-                    .render(&bee.state, window, cx)
-                    .into_any_element(),
+                PanelKind::Viewport => {
+                    let selection = bee.selected_transform();
+                    bee.viewport
+                        .render(&bee.state, selection, window, cx)
+                        .into_any_element()
+                }
                 PanelKind::Flow => bee.viewport.flow.render(cx).into_any_element(),
                 PanelKind::Scene
                 | PanelKind::Properties
@@ -412,7 +395,6 @@ fn contains_panel(state: &PanelState, kind: PanelKind) -> bool {
 pub(crate) struct Workbench {
     bee: Entity<Bee>,
     projects: Option<projects::Projects>,
-    selection: Entity<scene::Selection>,
     closing: bool,
     dock: Entity<DockArea>,
     panels: Vec<Entity<WorkbenchPanel>>,
@@ -446,15 +428,7 @@ impl Workbench {
                 .update(cx, |this, cx| this.request_exit(window, cx))
                 .unwrap_or(true)
         });
-        let selection = cx.new(|_| scene::Selection::default());
-        let observed_selection = selection.clone();
-        cx.observe(&bee, move |this, bee, cx| {
-            if observed_selection.read(cx).is_stale(&bee.read(cx).state) {
-                observed_selection.update(cx, |selection, cx| {
-                    selection.clear();
-                    cx.notify();
-                });
-            }
+        cx.observe(&bee, |this, _, cx| {
             if this.projects.is_some() {
                 cx.notify();
             }
@@ -462,7 +436,7 @@ impl Workbench {
         .detach();
         let panels = PanelKind::ALL
             .into_iter()
-            .map(|kind| cx.new(|cx| WorkbenchPanel::new(kind, bee.clone(), selection.clone(), cx)))
+            .map(|kind| cx.new(|cx| WorkbenchPanel::new(kind, bee.clone(), cx)))
             .collect::<Vec<_>>();
         let dock = cx.new(|cx| {
             DockArea::new("bee-workbench", None, window, cx).panel_style(PanelStyle::TabBar)
@@ -482,7 +456,6 @@ impl Workbench {
         Self {
             bee,
             projects,
-            selection,
             closing: false,
             dock,
             panels,
@@ -1446,7 +1419,6 @@ mod tests {
         cx.simulate_resize(size(px(960.0), px(640.0)));
         redraw(cx, &workbench);
         let bee = cx.update(|_, cx| workbench.read(cx).panels[0].read(cx).bee.clone());
-        let selection = cx.update(|_, cx| workbench.read(cx).panels[0].read(cx).selection.clone());
         let versions = cx.update(|_, cx| bee.read(cx).state.versions());
         let (instances, lights) = cx.update(|_, cx| {
             let scene = bee.read(cx).state.scene();
@@ -1471,10 +1443,7 @@ mod tests {
         cx.simulate_keystrokes("tab enter");
         redraw(cx, &workbench);
         cx.update(|_, cx| {
-            assert_eq!(
-                selection.read(cx).current(&bee.read(cx).state),
-                Some(scene::Item::Instance(0))
-            );
+            assert_eq!(bee.read(cx).selected(), Some(scene::Item::Instance(0)));
         });
 
         for (selector, expected, field) in [
@@ -1483,15 +1452,17 @@ mod tests {
                 scene::Item::Instance(1),
                 "property-albedo",
             ),
+            (
+                "scene-instance-2",
+                scene::Item::Instance(2),
+                "property-albedo",
+            ),
             ("scene-light-0", scene::Item::Light(0), "property-intensity"),
             ("scene-camera", scene::Item::Camera, "property-fov"),
         ] {
             click(cx, &workbench, selector);
             cx.update(|_, cx| {
-                assert_eq!(
-                    selection.read(cx).current(&bee.read(cx).state),
-                    Some(expected)
-                );
+                assert_eq!(bee.read(cx).selected(), Some(expected));
                 assert_eq!(bee.read(cx).state.versions(), versions);
             });
             assert!(cx.debug_bounds(field).is_some(), "{field}");
@@ -1500,36 +1471,52 @@ mod tests {
         click(cx, &workbench, "scene-clear");
         assert!(cx.debug_bounds("properties-empty-0").is_some());
         cx.update(|_, cx| {
-            assert_eq!(selection.read(cx).current(&bee.read(cx).state), None);
+            assert_eq!(bee.read(cx).selected(), None);
             assert_eq!(bee.read(cx).state.versions(), versions);
         });
 
-        click(cx, &workbench, "scene-instance-0");
-        cx.update(|_, cx| {
+        click(cx, &workbench, "scene-instance-1");
+        cx.update(|window, cx| {
             bee.update(cx, |bee, cx| {
-                let mut replacement = bee.state.scene().clone();
-                replacement.environment = [0.3, 0.2, 0.1];
-                assert!(bee.state.set_scene(replacement));
-                cx.notify();
+                let instances = &bee.state.scene().instances;
+                assert_eq!(instances[1].geometry, instances[2].geometry);
+                let other = instances[2].transform;
+                let (key, edit) = bee.selected_transform().unwrap();
+                let moved = edit
+                    .with_field(
+                        crate::transform::Field::Position,
+                        0,
+                        edit.position().x + 1.0,
+                    )
+                    .unwrap();
+                assert!(bee.commit_transform(key, moved, cx).unwrap());
+                assert!(!bee.commit_transform(key, moved, cx).unwrap());
+                assert_eq!(bee.state.scene().instances[2].transform, other);
+                assert_eq!(bee.selected(), Some(scene::Item::Instance(1)));
+
+                let generation = bee.viewport.scene_generation;
+                let replacement = bee
+                    .viewport
+                    .prepare_scene(&bee::scene_document::SceneDocument::builtin())
+                    .unwrap();
+                bee.load_scene(replacement, window, cx);
+                assert!(bee.commit_transform(key, moved, cx).is_err());
+                bee.select(generation, Some(scene::Item::Instance(1)), cx);
+                assert!(bee.selected().is_none());
             });
         });
         cx.run_until_parked();
         redraw(cx, &workbench);
         assert!(cx.debug_bounds("properties-empty-1").is_some());
-        cx.update(|_, cx| {
-            let selection = selection.read(cx);
-            assert_eq!(selection.current(&bee.read(cx).state), None);
-            assert!(!selection.is_stale(&bee.read(cx).state));
-        });
 
         click(cx, &workbench, "scene-instance-2");
-        cx.update(|_, cx| {
+        cx.update(|window, cx| {
             bee.update(cx, |bee, cx| {
-                let mut replacement = bee.state.scene().clone();
-                replacement.instances.clear();
-                replacement.lights.clear();
-                assert!(bee.state.set_scene(replacement));
-                cx.notify();
+                let replacement = bee
+                    .viewport
+                    .prepare_scene(&bee::scene_document::SceneDocument::blank())
+                    .unwrap();
+                bee.load_scene(replacement, window, cx);
             });
         });
         cx.run_until_parked();
@@ -1837,8 +1824,10 @@ mod tests {
             assert_eq!(canvas.left(), viewport.left() + px(1.0));
             assert_eq!(canvas.right(), viewport.right() - px(1.0));
             assert_eq!(canvas.bottom(), viewport.bottom() - px(1.0));
-            assert_eq!(canvas.top(), viewport.top() + px(1.0));
-            assert!(toolbar.bottom() <= viewport.top());
+            assert_eq!(toolbar.top(), viewport.top() + px(1.0));
+            assert_eq!(toolbar.left(), canvas.left());
+            assert_eq!(toolbar.right(), canvas.right());
+            assert_eq!(canvas.top(), toolbar.bottom() + px(1.0));
             let raster = cx.debug_bounds("raster-mode").unwrap();
             let path = cx.debug_bounds("path-mode").unwrap();
             assert!(raster.right() <= path.left() && raster.top() == path.top());

@@ -32,7 +32,7 @@ $env:VK_LAYER_VALIDATE_SYNC = '1'
 1. 启动后在 `Bee Projects` 选择 `New Project`。在表单中输入项目名称，用 `Browse…` 选择位置，再选择 `Built-in Example` 或 `Blank` 作为首个场景模板。默认在所选位置创建同名子目录。直接使用已选的空目录时，选择 `Use the selected empty folder`。点击 `Create` 后进入首个场景。
 2. `File` > `Close Project` 返回项目选择页。用 `Recent Projects` 重新打开，或用 `Open Project` 选择包含 `project.beeproj` 的目录。工作台里的 `File` 菜单也能新建或打开项目。项目移动后可从新目录打开，或用最近列表的 `Locate` 更新位置。`Remove` 仅移除本机最近记录。
 3. 顶栏显示项目和当前场景名称。打开场景选择器可切换场景，或使用 `New Scene`、`Copy Saved Scene`、`Rename Scene`、`Set as Startup Scene`。复制读取来源场景已保存的版本。列表中的 `Current` 和 `Startup` 分别标出当前场景和下次打开项目时使用的场景。
-4. 旋转或缩放只改变本次浏览视角。需要下次从该视角开始时，在场景选择器选择 `Set Current View as Start View`，再用 `File` > `Save Scene` 或 `Ctrl+S` 保存。保存包含起始相机、Render Flow 草稿和最后一次应用成功的流程。场景名旁的 `Unsaved` 表示有未保存的改动。离开该场景时可选择 `Save`、`Discard` 或 `Cancel`。
+4. 旋转或缩放相机只改变本次浏览视角。需要下次从该视角开始时，在场景选择器选择 `Set Current View as Start View`，再用 `File` > `Save Scene` 或 `Ctrl+S` 保存。保存包含已提交的实例变换、起始相机、渲染设置、Render Flow 草稿和最后一次应用成功的流程。场景名旁的 `Unsaved` 表示有未保存的改动。离开该场景时可选择 `Save`、`Discard` 或 `Cancel`。
 
 随项目一起移动或备份整个目录。`project.beeproj` 登记项目名称、场景及启动场景。`Scenes/<场景 ID>.beescene` 保存独立的场景文档。`Assets/` 存放项目共享资源。
 
@@ -44,8 +44,11 @@ $env:VK_LAYER_VALIDATE_SYNC = '1'
 
 - `File` > `Exit` 和窗口关闭按钮都先处理未保存改动，再等待在途渲染工作完成并释放资源。`View` 提供六个面板入口和 `Reset Layout`，可切换或恢复面板，以及重置布局。用 Tab 聚焦菜单或场景选择器，Enter 或空格打开，方向键选择条目，Enter 确认，Escape 关闭并返回对应按钮。
 - 默认布局从左至右是 `Scene`、`Viewport`、`Properties`，底部抽屉默认收起。点击底部 `Files`、`Console` 或 `Render Flow` 展开或切换，也可用 Tab 聚焦入口后按 Enter 或空格。再次选择抽屉中的当前入口，或使用底部右侧的收起按钮，可把空间还给视口。面板拖到其他停靠位置后，入口会聚焦新位置。`View` 也可显示或恢复面板。`Reset Layout` 恢复默认分区并收起抽屉，保留浏览位置、控制台历史与筛选，以及流程草稿和生效流程。
-- 在场景画面上按住鼠标左键拖动以旋转相机，滚动鼠标滚轮以缩放。
-- 使用视口单行工具栏中的 `Raster` 和 `Path tracing` 切换渲染模式。可用 Tab 聚焦，再按 Enter 或空格切换。切换会修改流程草稿的渲染源并尝试应用整份草稿。`active` 标记表示视口实际使用的模式，光追生效时 `Samples` 显示当前画面的样本数。
+- 在场景画面上单击可选中光标下最前方的实例，场景树和 `Properties` 会同步显示该对象。单击画面空白处可清除选择。按住左键拖动以旋转相机，滚动鼠标滚轮以缩放。浏览相机或操作视口工具栏时保留当前选择。
+- 选中实例后，在视口工具栏选择 `Move`、`Rotate` 或 `Scale`，也可先聚焦画面，再按 `W`、`E` 或 `R`。移动和旋转可切换 `World`（世界轴）或 `Local`（实例轴）。缩放始终使用实例轴。拖动中心的 `All` 手柄可等比缩放，向右放大，向左缩小。已有剪切的实例可以沿世界轴移动。
+- 拖动实例原点上的手柄时可以预览变换。在窗口内松开左键即可提交，也可以把鼠标拖出画面后再松开。按 `Esc` 或让视口失焦会取消本次拖动。
+- 在 `Properties` 中可输入位置、旋转和缩放的 X、Y、Z 值。旋转以度为单位，依次绕 X、Y、Z 轴组合。缩放以倍率为单位，允许负值，不能为零。按 `Enter` 提交，按 `Esc` 或离开输入框可丢弃未提交的文本。拖动手柄时，属性栏显示当前预览值。带剪切的矩阵只可编辑位置。
+- 使用画布上方单行工具栏中的 `Raster` 和 `Path tracing` 切换渲染模式。可用 Tab 聚焦，再按 Enter 或空格切换。切换会修改流程草稿的渲染源并尝试应用整份草稿。`active` 标记表示视口实际使用的模式，光追生效时 `Samples` 显示当前画面的样本数。
 - 在底部选择 `Render Flow` 标签，先选择节点的 `Output`，再选择目标节点的 `Input`，最后点击 `Apply flow`。节点可添加、移除、断开，色调映射节点可调整曝光；无效草稿或不可用的路径会说明原因并保留上一份有效流程。
 - 渲染画面铺满工具栏下方的区域，开合抽屉或调整窗口、面板大小后会按新的可绘制尺寸重新渲染。光追不可用时仍可使用光栅化。用 Tab 聚焦 `Path tracing unavailable`，或将指针移到按钮上，即可查看设备原因。如果当前场景保存的是光追流程，视口会标明 `Raster preview`。渲染或流程错误也会在视口内显示。
 - 首次展开底部的 `Files` 会显示当前项目的 `Assets/`，工具栏下方显示正在浏览的路径。点击标记为 `Folder` 的行进入子目录，使用 `Up` 返回上一级（到达 `Assets/` 后停用），用 `Refresh` 重新读取。通过 `Browse Folder…` 可显式选择外部目录，取消选择会保留当前位置，点击 `Back to Assets` 可返回项目资源根目录。同项目切换场景时保留浏览位置，切换项目后回到新项目的 `Assets/`。`File` 行显示文件名称。空目录或读取失败时会显示相应状态。

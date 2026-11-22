@@ -1,8 +1,8 @@
 use super::*;
 use crate::workbench::{init_theme, AppMenu};
 use gpui::{
-    point, px, size, AppContext, Entity, Focusable, KeyBinding, Modifiers, TestAppContext,
-    VisualTestContext,
+    point, px, size, AppContext, Entity, Focusable, KeyBinding, Modifiers, MouseButton,
+    ScrollDelta, ScrollWheelEvent, TestAppContext, VisualTestContext,
 };
 use gpui_component::Root;
 use std::path::Path;
@@ -99,7 +99,6 @@ mod interruption {
 }
 
 pub(crate) struct Editor<'a> {
-    root: Entity<Root>,
     view: Entity<Workbench>,
     pub(crate) cx: &'a mut VisualTestContext,
 }
@@ -124,7 +123,7 @@ impl<'a> Editor<'a> {
             ]);
         });
         let mut view = None;
-        let (root, cx) = app.add_window_view(|window, cx| {
+        let (_, cx) = app.add_window_view(|window, cx| {
             let bee = cx.new(|_| bee);
             let workbench = cx.new(|cx| {
                 Workbench::with_projects(bee, Some(Projects::with_settings(settings)), window, cx)
@@ -134,7 +133,6 @@ impl<'a> Editor<'a> {
         });
         cx.simulate_resize(size(px(1200.0), px(800.0)));
         let mut editor = Self {
-            root,
             view: view.unwrap(),
             cx,
         };
@@ -146,11 +144,28 @@ impl<'a> Editor<'a> {
         self.cx.update(|_, cx| self.view.read(cx).bee.clone())
     }
 
+    pub(crate) fn property_text(&mut self, index: usize) -> gpui::SharedString {
+        self.cx.update(|_, cx| {
+            let panel = &self.view.read(cx).panels[super::super::PanelKind::Properties as usize];
+            panel
+                .read(cx)
+                .transform_fields
+                .as_ref()
+                .unwrap()
+                .text(index, cx)
+        })
+    }
+
+    pub(crate) fn type_property(&mut self, selector: &'static str, value: &str) {
+        self.click(selector);
+        self.cx.simulate_keystrokes("ctrl-a");
+        self.cx.simulate_input(value);
+        self.draw();
+    }
+
     pub(crate) fn draw(&mut self) {
-        let dimensions = self.cx.update(|window, _| window.viewport_size());
-        self.cx.draw(point(px(0.0), px(0.0)), dimensions, |_, _| {
-            self.root.clone()
-        });
+        // 通过窗口绘制更新测试坐标，并让 GPUI 正常交接文字输入处理器。
+        self.cx.update(|window, _| window.refresh());
         self.cx.run_until_parked();
     }
 
@@ -168,7 +183,7 @@ impl<'a> Editor<'a> {
         self.click(item);
     }
 
-    fn keys(&mut self, keys: &str) {
+    pub(crate) fn keys(&mut self, keys: &str) {
         self.cx.simulate_keystrokes(keys);
         self.draw();
     }
@@ -213,11 +228,11 @@ impl<'a> Editor<'a> {
         })
     }
 
-    fn dirty(&mut self) -> bool {
+    pub(crate) fn dirty(&mut self) -> bool {
         self.cx.update(|_, cx| self.view.read(cx).scene_dirty(cx))
     }
 
-    fn notice(&mut self) -> String {
+    pub(crate) fn notice(&mut self) -> String {
         self.cx.update(|_, cx| {
             self.view
                 .read(cx)
@@ -535,6 +550,64 @@ fn moved_project_restores_both_scenes_and_assets() {
 }
 
 #[test]
+fn viewport_start_view_survives_closing_and_reopening_the_project() {
+    let directory = tempfile::tempdir().unwrap();
+    let project = project(directory.path(), "Camera save");
+    let id = project.manifest().startup_scene;
+    let saved_camera = || project.read_scene(id).unwrap().content.start_camera;
+    let initial = saved_camera();
+
+    let mut app = TestAppContext::single();
+    let mut editor = Editor::new(&mut app, None);
+    let bee = editor.bee();
+    editor.open(directory.path());
+    editor.cx.update(|window, _| window.activate_window());
+    editor.draw();
+
+    let center = editor.cx.debug_bounds("scene-canvas").unwrap().center();
+    let end = center + point(px(30.0), px(10.0));
+    editor
+        .cx
+        .simulate_mouse_down(center, MouseButton::Left, Modifiers::none());
+    editor
+        .cx
+        .simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+    editor
+        .cx
+        .simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+    editor.cx.simulate_event(ScrollWheelEvent {
+        position: end,
+        delta: ScrollDelta::Lines(point(0.0, 1.0)),
+        ..Default::default()
+    });
+    editor.draw();
+    let current = bee.read_with(editor.cx, |bee, _| bee.state.camera());
+    assert_ne!(current.yaw, initial.yaw);
+    assert_ne!(current.distance, initial.distance);
+    assert!(!editor.dirty());
+
+    editor.keys("ctrl-s");
+    assert!(editor.notice().contains("Set Current View as Start View"));
+    assert_eq!(saved_camera(), initial);
+
+    editor.menu("scene-menu", "capture-start-camera");
+    assert!(editor.dirty());
+    editor.keys("ctrl-s");
+    assert_eq!(editor.notice(), "Scene saved");
+    assert!(!editor.dirty());
+    assert_eq!(saved_camera(), current);
+
+    editor.menu("file-menu", "file-close-project");
+    assert_eq!(editor.current(), None);
+    editor.open(directory.path());
+    assert_eq!(editor.current(), Some(id));
+    assert_eq!(
+        bee.read_with(editor.cx, |bee, _| bee.state.camera()),
+        current
+    );
+}
+
+#[test]
 fn scene_menu_switches_and_manages_scenes_and_saves_explicit_edits() {
     let directory = tempfile::tempdir().unwrap();
     let mut project = project(directory.path(), &"Project with a long name ".repeat(12));
@@ -599,10 +672,7 @@ fn scene_menu_switches_and_manages_scenes_and_saves_explicit_edits() {
     assert_eq!(editor.current(), Some(second));
     assert!(editor.cx.update(|_, cx| {
         let view = editor.view.read(cx);
-        view.selection
-            .read(cx)
-            .current(&view.bee.read(cx).state)
-            .is_none()
+        view.bee.read(cx).selected().is_none()
     }));
     editor.cx.simulate_resize(size(px(1200.0), px(800.0)));
     editor.draw();

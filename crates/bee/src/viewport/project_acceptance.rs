@@ -1,9 +1,285 @@
 use super::*;
 use crate::workbench::ProjectEditor;
 use bee::project::{Project, ProjectLocation};
-use bee_renderer::{map_linear_color, PathRenderer};
+use bee_renderer::{map_linear_color, render_raster_snapshot, PathRenderer};
+use bee_scene::{Point3, Transform3};
 use bee_vulkan::ValidationStatus;
-use gpui::{point, size, ScrollDelta, ScrollWheelEvent, TestAppContext};
+use gpui::{point, size, Entity, Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext};
+
+fn preview_x_move(
+    editor: &mut ProjectEditor,
+    bee: &Entity<Bee>,
+    pixels: f32,
+) -> (Point<Pixels>, Transform3) {
+    let grip = bee.read_with(editor.cx, |bee, _| {
+        let painted = bee.viewport.painted.borrow();
+        painted
+            .as_ref()
+            .unwrap()
+            .gizmo
+            .as_ref()
+            .unwrap()
+            .grip(HandleId::Axis(0))
+    });
+    let target = grip + point(px(pixels), px(0.0));
+    editor
+        .cx
+        .simulate_mouse_down(grip, MouseButton::Left, Modifiers::none());
+    editor
+        .cx
+        .simulate_mouse_move(target, MouseButton::Left, Modifiers::none());
+    editor.draw();
+    let matrix = bee.read_with(editor.cx, |bee, _| {
+        bee.viewport
+            .pending_preview()
+            .expect("应有移动预览")
+            .transform
+    });
+    (target, matrix)
+}
+
+#[test]
+fn save_uses_committed_transforms_and_preserves_edits_on_conflict() {
+    let directory = tempfile::tempdir().unwrap();
+    let example = SceneDocument::builtin();
+    let project = Project::create(
+        ProjectLocation::ExistingEmptyDirectory(directory.path()),
+        "Save acceptance",
+        "Example",
+        &example,
+    )
+    .unwrap();
+    let id = project.manifest().startup_scene;
+    let saved_matrix = || project.read_scene(id).unwrap().content.scene.instances[1].transform;
+
+    let mut app = TestAppContext::single();
+    let mut editor = ProjectEditor::with_bee(&mut app, None, Bee::failure("test device".into()));
+    let bee = editor.bee();
+    editor.open(directory.path());
+    editor.cx.update(|window, _| window.activate_window());
+    editor.draw();
+    editor.click("scene-instance-1");
+    editor.type_property("property-scale-x", "1.0");
+    editor.keys("enter");
+    assert!(!editor.dirty());
+
+    // 用一张已绘出的测试帧触发真实的鼠标手势，保存命令走工作台快捷键。
+    bee.update(editor.cx, |bee, cx| {
+        super::tests::install_test_frame(bee);
+        cx.notify();
+    });
+    editor.draw();
+    let (target, preview) = preview_x_move(&mut editor, &bee, 35.0);
+    assert_ne!(preview, example.scene.instances[1].transform);
+    assert!(!editor.dirty());
+    editor.keys("ctrl-s");
+    assert_eq!(editor.notice(), "Scene saved");
+    assert_eq!(saved_matrix(), example.scene.instances[1].transform);
+    assert!(bee.read_with(editor.cx, |bee, _| bee.viewport.is_editing()));
+
+    editor
+        .cx
+        .simulate_mouse_up(target, MouseButton::Left, Modifiers::none());
+    editor.draw();
+    assert!(editor.dirty());
+    assert!(editor.cx.debug_bounds("scene-dirty").is_some());
+    editor.type_property("property-position-z", "2");
+    editor.keys("ctrl-s");
+    assert_eq!(editor.property_text(2).as_str(), "2");
+    assert_eq!(saved_matrix(), preview);
+    assert!(!editor.dirty());
+
+    editor.keys("enter");
+    assert!(editor.dirty());
+    let mut external = project.read_scene(id).unwrap();
+    external.content.scene.environment = [0.1; 3];
+    project.save_scene(&mut external).unwrap();
+
+    editor.keys("ctrl-s");
+    assert!(editor.notice().contains("contents changed on disk"));
+    assert!(editor.dirty());
+    let mut edited = preview;
+    edited.m43 = 2.0;
+    bee.read_with(editor.cx, |bee, _| {
+        assert_eq!(bee.state.scene().instances[1].transform, edited);
+    });
+    assert_eq!(project.read_scene(id).unwrap().content, external.content);
+}
+
+#[test]
+#[ignore = "requires a ray tracing device and Vulkan validation layer"]
+fn edit_and_reopen_the_builtin_example_in_both_render_modes() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut example = SceneDocument::builtin();
+    let center = |index: usize| {
+        let matrix = example.scene.instances[index].transform;
+        Point3::new(matrix.m41, matrix.m42, matrix.m43)
+    };
+    let (front, back) = (center(1), center(2));
+    let separation = front - back;
+    // 沿两立方体中心的连线观察，让共享网格的两个实例遮挡在同一像素。
+    example.start_camera.target = back + separation * 0.5;
+    example.start_camera.yaw = separation.x.atan2(separation.z);
+    example.start_camera.pitch = 0.0;
+    let project = Project::create(
+        ProjectLocation::ExistingEmptyDirectory(directory.path()),
+        "Object editing acceptance",
+        "Example",
+        &example,
+    )
+    .unwrap();
+    let id = project.manifest().startup_scene;
+
+    let mut app = TestAppContext::single();
+    let mut editor = ProjectEditor::with_bee(&mut app, None, Bee::new());
+    let bee = editor.bee();
+    let backend = bee.read_with(editor.cx, |bee, _| {
+        bee.viewport
+            .backend
+            .as_ref()
+            .expect("Vulkan device")
+            .clone()
+    });
+    println!("{}: built-in example edit and reopen", backend.report.name);
+    assert_eq!(backend.report.validation, ValidationStatus::Enabled);
+    assert!(
+        backend.report.ray_tracing_missing.is_empty(),
+        "{:?}",
+        backend.report.ray_tracing_missing
+    );
+    editor.cx.simulate_resize(size(px(1000.0), px(640.0)));
+    editor.open(directory.path());
+    editor.cx.update(|window, _| window.activate_window());
+    editor.draw();
+
+    let image = |editor: &mut ProjectEditor, mode| {
+        editor.draw();
+        bee.read_with(editor.cx, |bee, _| {
+            let viewport = &bee.viewport;
+            assert!(viewport.error.is_none(), "{:?}", viewport.error);
+            assert_eq!(viewport.mode, mode);
+            assert_eq!(viewport.samples, u32::from(mode == RenderMode::Path));
+            let painted = viewport.painted.borrow();
+            let frame = painted.as_ref().expect("应有已绘出的画面");
+            assert!(!frame.scene.preview);
+            assert_eq!(frame.scene.snapshot.versions, bee.state.versions());
+            (
+                frame.image.clone(),
+                frame.region,
+                frame.scene.snapshot.clone(),
+            )
+        })
+    };
+    let (before, region, _) = image(&mut editor, RenderMode::Raster);
+    editor
+        .cx
+        .simulate_click(region.bounds.center(), Modifiers::none());
+    editor.draw();
+    assert_eq!(
+        bee.read_with(editor.cx, |bee, _| bee.selected()),
+        Some(Item::Instance(1))
+    );
+    assert!(!editor.dirty());
+
+    let (target, moved) = preview_x_move(&mut editor, &bee, 45.0);
+    assert_ne!(moved.m41, front.x);
+    editor
+        .cx
+        .simulate_mouse_up(target, MouseButton::Left, Modifiers::none());
+    editor.draw();
+    assert_eq!(
+        bee.read_with(editor.cx, |bee, _| bee.state.scene().instances[1].transform),
+        moved
+    );
+    for (field, index, value) in [
+        ("property-rotation-z", 5, "35"),
+        ("property-scale-x", 6, "1.5"),
+    ] {
+        editor.type_property(field, value);
+        assert_eq!(editor.property_text(index).as_str(), value, "{field}");
+        editor.keys("enter");
+    }
+    assert!(editor.dirty());
+    let (edited, _, edited_snapshot) = image(&mut editor, RenderMode::Raster);
+    assert_ne!(before.as_bytes(0).unwrap(), edited.as_bytes(0).unwrap());
+    editor.keys("ctrl-s");
+    let saved = project.read_scene(id).unwrap().content;
+    assert_eq!(&saved.scene, edited_snapshot.scene.as_ref());
+    assert_eq!(saved.scene.instances[2], example.scene.instances[2]);
+    let saved_components = TransformEdit::from_matrix(saved.scene.instances[1].transform)
+        .components
+        .unwrap();
+    assert!(
+        (saved_components.degrees[2] - 35.0).abs() < 1.0e-4,
+        "{saved_components:?}"
+    );
+    assert!(!editor.dirty());
+
+    editor.menu("file-menu", "file-close-project");
+    editor.open(directory.path());
+    bee.read_with(editor.cx, |bee, _| {
+        assert!(bee.selected().is_none());
+        assert_eq!(bee.state.scene(), &saved.scene);
+    });
+    image(&mut editor, RenderMode::Raster);
+    let cursor = bee.read_with(editor.cx, |bee, _| super::tests::instance_cursor(bee, 1));
+    editor.cx.simulate_click(cursor, Modifiers::none());
+    editor.draw();
+    assert_eq!(
+        bee.read_with(editor.cx, |bee, _| bee.selected()),
+        Some(Item::Instance(1))
+    );
+    let rotation = editor.property_text(5).parse::<f32>().unwrap();
+    assert!((rotation - 35.0).abs() < 1.0e-4, "rotation Z = {rotation}");
+    assert!((editor.property_text(6).parse::<f32>().unwrap() - 1.5).abs() < 1.0e-4);
+    assert!((editor.property_text(7).parse::<f32>().unwrap() - 1.0).abs() < 1.0e-4);
+    let expected = saved.prepare(None).unwrap().state.snapshot();
+    for (mode, button) in [
+        (RenderMode::Raster, "raster-mode"),
+        (RenderMode::Path, "path-mode"),
+    ] {
+        editor.click(button);
+        let (reopened, region, snapshot) = image(&mut editor, mode);
+        assert_eq!(snapshot.scene, expected.scene);
+        let (width, height) = region.extent;
+        let reference = match mode {
+            RenderMode::Raster => render_raster_snapshot(&backend, &expected, width, height),
+            RenderMode::Path => PathRenderer::new(&backend)
+                .unwrap()
+                .render(&backend, &expected, width, height, 1),
+        }
+        .unwrap();
+        let pixels = reopened.as_bytes(0).unwrap();
+        assert_eq!(pixels.len(), reference.len());
+        assert!(
+            pixels
+                .iter()
+                .zip(reference)
+                .all(|(a, b)| a.abs_diff(b) <= 2),
+            "{mode:?}"
+        );
+    }
+
+    editor.type_property("property-position-y", "1.25");
+    editor.keys("enter");
+    let (_, _, continued) = image(&mut editor, RenderMode::Path);
+    assert_eq!(continued.scene.instances[1].transform.m42, 1.25);
+    assert!(editor.dirty());
+    editor.keys("ctrl-s");
+    assert!(!editor.dirty());
+    assert!(!editor.cx.simulate_close());
+    editor.cx.run_until_parked();
+    assert!(editor.cx.cx.update(|cx| cx.windows().is_empty()));
+    bee.update(&mut editor.cx.cx, |bee, _| {
+        bee.console.drain();
+        let errors: Vec<_> = bee
+            .console
+            .visible()
+            .filter(|m| m.level == DiagnosticLevel::Error)
+            .collect();
+        assert!(errors.is_empty(), "{errors:#?}");
+    });
+}
 
 #[test]
 #[ignore = "requires a ray tracing device and Vulkan validation layer"]
