@@ -1,9 +1,11 @@
-use super::MUTED;
+use super::theme::{
+    BORDER, CHROME, CONTENT, ERROR, ERROR_BG, MUTED, PANEL, SELECTED, TEXT, WARNING, WARNING_BG,
+};
 use crate::Bee;
 use bee_vulkan::{
     diagnostic_channel, DiagnosticLevel, DiagnosticMessage, DiagnosticReceiver, DiagnosticSender,
 };
-use gpui::{div, prelude::*, rgb, Entity, KeyDownEvent, SharedString};
+use gpui::{div, prelude::*, px, rgb, Entity, KeyDownEvent, SharedString};
 use gpui_component::{button::Button, Selectable, Sizable};
 use std::collections::VecDeque;
 
@@ -75,83 +77,157 @@ impl Console {
             .flex_col()
             .gap_1()
             .child(
-                div().flex().flex_wrap().gap_1().children(
-                    [
-                        DiagnosticLevel::Info,
-                        DiagnosticLevel::Warning,
-                        DiagnosticLevel::Error,
-                    ]
-                    .into_iter()
-                    .map(|level| {
-                        let bee = bee.clone();
-                        let key_bee = bee.clone();
-                        let index = level_index(level);
-                        let selector = format!("console-filter-{index}");
-                        div()
-                            .id(SharedString::from(selector.clone()))
-                            .debug_selector(move || selector)
-                            .child(
-                                Button::new(("console-level", index))
-                                    .small()
-                                    .selected(self.enabled[index])
-                                    .label(format!(
-                                        "{}: {}",
-                                        level_label(level),
-                                        if self.enabled[index] { "on" } else { "off" }
-                                    ))
-                                    .on_key_down(move |event: &KeyDownEvent, _, cx| {
-                                        if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                                        {
-                                            key_bee.update(cx, |bee, cx| {
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .px_3()
+                    .py_1()
+                    .bg(rgb(CHROME))
+                    .children(
+                        [
+                            DiagnosticLevel::Info,
+                            DiagnosticLevel::Warning,
+                            DiagnosticLevel::Error,
+                        ]
+                        .into_iter()
+                        .map(|level| {
+                            let bee = bee.clone();
+                            let key_bee = bee.clone();
+                            let index = level_index(level);
+                            let selector = format!("console-filter-{index}");
+                            div()
+                                .id(SharedString::from(selector.clone()))
+                                .debug_selector(move || selector)
+                                .child(
+                                    Button::new(("console-level", index))
+                                        .small()
+                                        .selected(self.enabled[index])
+                                        .label(format!(
+                                            "{}: {}",
+                                            level_label(level),
+                                            if self.enabled[index] { "on" } else { "off" }
+                                        ))
+                                        .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                                            if matches!(
+                                                event.keystroke.key.as_str(),
+                                                "enter" | "space"
+                                            ) {
+                                                key_bee.update(cx, |bee, cx| {
+                                                    bee.console.enabled[index] =
+                                                        !bee.console.enabled[index];
+                                                    cx.notify();
+                                                });
+                                            }
+                                        })
+                                        .on_click(move |_, _, cx| {
+                                            bee.update(cx, |bee, cx| {
                                                 bee.console.enabled[index] =
                                                     !bee.console.enabled[index];
                                                 cx.notify();
                                             });
-                                        }
-                                    })
-                                    .on_click(move |_, _, cx| {
-                                        bee.update(cx, |bee, cx| {
-                                            bee.console.enabled[index] =
-                                                !bee.console.enabled[index];
-                                            cx.notify();
-                                        });
-                                    }),
-                            )
-                    }),
-                ),
+                                        }),
+                                )
+                        }),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(MUTED))
+                            .child(format!(
+                                "{} / {HISTORY_CAPACITY} messages retained",
+                                self.history.len()
+                            )),
+                    ),
             )
-            .child(div().text_color(rgb(MUTED)).child(format!(
-                "{} / {HISTORY_CAPACITY} messages retained",
-                self.history.len()
-            )))
             .when(self.dropped != 0, |this| {
                 this.child(
                     div()
                         .id("console-dropped")
                         .debug_selector(|| "console-dropped".into())
-                        .text_color(rgb(0xffd28a))
+                        .bg(rgb(WARNING_BG))
+                        .rounded_sm()
+                        .px_2()
+                        .py_1()
+                        .text_color(rgb(WARNING))
                         .child(format!(
                             "Warning: {} messages dropped (queue or history capacity)",
                             self.dropped
                         )),
                 )
             })
+            .when(self.visible().next().is_none(), |this| {
+                this.child(
+                    div()
+                        .bg(rgb(CONTENT))
+                        .rounded_sm()
+                        .p_4()
+                        .text_center()
+                        .text_color(rgb(MUTED))
+                        .child(if self.history.is_empty() {
+                            "No messages yet"
+                        } else {
+                            "No messages match the filters"
+                        }),
+                )
+            })
+            .when(self.visible().next().is_some(), |table| {
+                table.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .px_3()
+                        .py_1()
+                        .border_b_1()
+                        .border_color(rgb(BORDER))
+                        .bg(rgb(PANEL))
+                        .text_size(px(11.0))
+                        .text_color(rgb(MUTED))
+                        .child(div().w(px(58.0)).child("Level"))
+                        .child(div().w(px(104.0)).child("Source"))
+                        .child("Message"),
+                )
+            })
             .children(self.visible().enumerate().map(|(index, message)| {
                 let selector = format!("console-message-{index}");
+                let (color, fill) = match message.level {
+                    DiagnosticLevel::Info => (TEXT, SELECTED),
+                    DiagnosticLevel::Warning => (WARNING, WARNING_BG),
+                    DiagnosticLevel::Error => (ERROR, ERROR_BG),
+                };
                 div()
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector)
-                    .text_color(rgb(match message.level {
-                        DiagnosticLevel::Info => super::TEXT,
-                        DiagnosticLevel::Warning => 0xffd28a,
-                        DiagnosticLevel::Error => 0xffa8a8,
-                    }))
-                    .child(format!(
-                        "[{}] {}: {}",
-                        level_label(message.level),
-                        message.source,
-                        message.message
-                    ))
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .bg(rgb(CONTENT))
+                    .border_b_1()
+                    .border_color(rgb(BORDER))
+                    .px_3()
+                    .py_1()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .w(px(58.0))
+                            .rounded_sm()
+                            .bg(rgb(fill))
+                            .text_size(px(11.0))
+                            .text_center()
+                            .text_color(rgb(color))
+                            .child(level_label(message.level)),
+                    )
+                    .child(
+                        div()
+                            .w(px(104.0))
+                            .flex_shrink_0()
+                            .text_ellipsis()
+                            .text_color(rgb(MUTED))
+                            .child(message.source),
+                    )
+                    .child(div().min_w_0().child(message.message.clone()))
             }))
     }
 }

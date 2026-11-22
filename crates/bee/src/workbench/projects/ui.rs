@@ -1,27 +1,80 @@
-use super::super::{ACCENT, BORDER, MUTED};
+use super::super::theme::{
+    ACCENT, BORDER, CHROME, CONTENT, ERROR, ERROR_BG, HOVER, MUTED, PANEL, SELECTED, TEXT, WARNING,
+    WARNING_BG,
+};
 use super::{RecentProject, Workbench};
 use bee::{project::SceneEntry, scene_document::SceneDocument};
 use gpui::{
-    div, prelude::*, px, rgb, AnyElement, App, Context, Entity, SharedString, WeakEntity, Window,
+    div, prelude::*, px, rgb, AnyElement, App, Context, Div, Entity, SharedString, WeakEntity,
+    Window,
 };
 use gpui_component::{
-    button::{Button, ButtonVariants},
+    button::{Button, ButtonVariant, ButtonVariants},
+    checkbox::Checkbox,
     dialog::DialogButtonProps,
     input::{Input, InputState},
     menu::{PopupMenu, PopupMenuItem},
     select::{Select, SelectItem, SelectState},
     tooltip::Tooltip,
-    IndexPath, Sizable, StyledExt, WindowExt,
+    Icon, IconName, IndexPath, Selectable, Sizable, StyledExt, WindowExt,
 };
-use std::path::PathBuf;
+use std::{
+    cell::RefCell,
+    path::PathBuf,
+    rc::Rc,
+    sync::{Arc, OnceLock},
+};
 use uuid::Uuid;
 
 #[derive(Clone)]
 enum Form {
-    Project(PathBuf),
+    Project,
     Scene,
     Copy,
     Rename,
+}
+
+#[derive(Clone, Default)]
+struct FormOptions {
+    directory: Option<PathBuf>,
+    blank: bool,
+    in_place: bool,
+    error: Option<&'static str>,
+}
+
+fn dialog_heading(title: impl Into<SharedString>, detail: &'static str) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1p5()
+        .pb_3()
+        .border_b_1()
+        .border_color(rgb(BORDER))
+        .child(
+            div()
+                .text_size(px(20.0))
+                .font_semibold()
+                .child(title.into()),
+        )
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(rgb(MUTED))
+                .child(detail),
+        )
+}
+
+fn builtin_preview() -> Arc<gpui::Image> {
+    static PREVIEW: OnceLock<Arc<gpui::Image>> = OnceLock::new();
+    PREVIEW
+        .get_or_init(|| {
+            // 固定预览来自 Bee 的内置场景，项目选择页无需额外启动渲染。
+            Arc::new(gpui::Image::from_bytes(
+                gpui::ImageFormat::Jpeg,
+                include_bytes!("builtin-preview.jpg").to_vec(),
+            ))
+        })
+        .clone()
 }
 
 #[derive(Clone)]
@@ -66,6 +119,20 @@ fn confirm_button(button: AnyElement) -> AnyElement {
         .into_any_element()
 }
 
+fn field(label: &'static str, content: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(rgb(MUTED))
+                .child(label),
+        )
+        .child(content)
+}
+
 impl Workbench {
     pub(in super::super) fn project_titles(&self) -> Option<(SharedString, SharedString)> {
         let session = self.active_session()?;
@@ -79,27 +146,41 @@ impl Workbench {
 
     pub(in super::super) fn project_status(&self) -> Option<impl IntoElement> {
         let (text, error) = self.projects.as_ref()?.notice.as_ref()?;
-        let text = SharedString::from(text.clone());
         Some(
             div()
                 .id("project-status")
                 .debug_selector(|| "project-status".into())
+                .flex_shrink_0()
+                .max_h(px(88.0))
+                .overflow_y_scroll()
                 .px_3()
-                .py_1()
+                .py_1p5()
                 .border_t_1()
                 .border_color(rgb(BORDER))
-                .text_color(rgb(if *error { 0xffa8a8 } else { ACCENT }))
-                .text_ellipsis()
-                .tooltip({
-                    let text = text.clone();
-                    move |window, cx| Tooltip::new(text.clone()).build(window, cx)
-                })
-                .child(text),
+                .bg(rgb(if *error { ERROR_BG } else { PANEL }))
+                .text_size(px(12.0))
+                .text_color(rgb(if *error { ERROR } else { TEXT }))
+                .child(if *error {
+                    format!("Error: {text}")
+                } else {
+                    text.clone()
+                }),
         )
     }
 
-    pub(in super::super) fn project_chooser(&self, cx: &Context<Self>) -> impl IntoElement {
+    pub(in super::super) fn project_chooser(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let projects = self.projects.as_ref().unwrap();
+        let page_width = (window.viewport_size().width - px(64.0)).min(px(1068.0));
+        let stacked = page_width < px(700.0);
+        let preview_width = if stacked {
+            page_width
+        } else {
+            page_width * 0.527
+        };
         div()
             .id("project-chooser")
             .debug_selector(|| "project-chooser".into())
@@ -108,85 +189,233 @@ impl Workbench {
             .overflow_y_scroll()
             .child(
                 div()
-                    .max_w(px(740.0))
                     .mx_auto()
-                    .p_5()
+                    .w(page_width)
+                    .py(px(if stacked { 36.0 } else { 84.0 }))
                     .flex()
-                    .flex_col()
-                    .gap_4()
+                    .when(stacked, |page| page.flex_col())
+                    .gap(px(32.0))
                     .child(
                         div()
-                            .text_size(px(22.0))
-                            .font_semibold()
-                            .child("Bee Projects"),
-                    )
-                    .child(
-                        div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(
-                                action_button("new-project", "New Project")
-                                    .primary()
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.choose_project_location(window, cx);
-                                    })),
-                            )
-                            .child(action_button("open-project", "Open Project").on_click(
-                                cx.listener(|this, _, window, cx| this.choose_project(window, cx)),
-                            )),
-                    )
-                    .child(div().font_semibold().child("Recent Projects"))
-                    .when(projects.recent.is_empty(), |this| {
-                        this.child(div().text_color(rgb(MUTED)).child("No recent projects"))
-                    })
-                    .children(projects.recent.iter().enumerate().map(|(index, recent)| {
-                        let id = recent.id;
-                        let path = recent.directory.clone();
-                        div()
-                            .id(index)
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_2()
-                            .py_2()
-                            .border_t_1()
-                            .border_color(rgb(BORDER))
+                            .flex_col()
                             .child(
                                 div()
+                                    .text_size(px(44.0))
+                                    .font_semibold()
+                                    .child("Bee Projects"),
+                            )
+                            .child(
+                                div()
+                                    .mt_2()
+                                    .text_size(px(14.0))
+                                    .text_color(rgb(MUTED))
+                                    .child("Open a project to start rendering."),
+                            )
+                            .child(
+                                div()
+                                    .mt(px(32.0))
+                                    .flex()
+                                    .gap_2()
+                                    .child(
+                                        action_button("new-project", "New Project")
+                                            .primary()
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.new_project_dialog(window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        action_button("open-project", "Open Project…").on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.choose_project(window, cx);
+                                            }),
+                                        ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .mt(px(48.0))
+                                    .mb_2()
+                                    .pb_2()
+                                    .border_b_1()
+                                    .border_color(rgb(BORDER))
+                                    .text_size(px(16.0))
+                                    .font_semibold()
+                                    .child("Recent Projects"),
+                            )
+                            .when(projects.recent.is_empty(), |list| {
+                                list.child(
+                                    div()
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(rgb(BORDER))
+                                        .bg(rgb(PANEL))
+                                        .p_3()
+                                        .text_color(rgb(MUTED))
+                                        .child("No recent projects"),
+                                )
+                            })
+                            .children(projects.recent.iter().map(|recent| {
+                                self.recent_project(
+                                    recent,
+                                    projects.failed_recent == Some(recent.id),
+                                    cx,
+                                )
+                            })),
+                    )
+                    .child(
+                        div()
+                            .w(preview_width)
+                            .flex_shrink_0()
+                            .child(
+                                gpui::img(builtin_preview())
+                                    .w_full()
+                                    .h(preview_width * 0.75)
+                                    .rounded_md()
+                                    .bg(rgb(PANEL)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_start()
+                                    .gap_2()
+                                    .pt_2()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(MUTED))
+                                    .child(Icon::new(IconName::Info).xsmall())
+                                    .child(
+                                        div()
+                                            .font_semibold()
+                                            .text_color(rgb(TEXT))
+                                            .child("Built-in Example"),
+                                    )
+                                    .child("Two cubes, a ground plane and one point light."),
+                            ),
+                    ),
+            )
+    }
+
+    pub(in super::super) fn project_chooser_footer(&self) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .h(px(36.0))
+            .flex_shrink_0()
+            .gap_3()
+            .px_3()
+            .border_t_1()
+            .border_color(rgb(BORDER))
+            .bg(rgb(CHROME))
+            .text_size(px(11.0))
+            .text_color(rgb(MUTED))
+            .child(
+                div()
+                    .min_w_0()
+                    .text_ellipsis()
+                    .child("Choose a folder containing project.beeproj to reopen a project."),
+            )
+            .child(div().flex_shrink_0().child("Vulkan"))
+    }
+
+    fn recent_project(
+        &self,
+        recent: &RecentProject,
+        unavailable: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let id = recent.id;
+        let path = recent.directory.clone();
+        let path_label = path.display().to_string();
+        div()
+            .id(SharedString::from(id.to_string()))
+            .mb_2()
+            .child(
+                action_button("open-recent", "")
+                    .ghost()
+                    .w_full()
+                    .h(px(60.0))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .bg(rgb(PANEL))
+                    .justify_start()
+                    .tooltip(path_label.clone())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .w_full()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(32.0))
+                                    .flex_shrink_0()
+                                    .rounded_sm()
+                                    .bg(rgb(HOVER))
+                                    .text_color(rgb(MUTED))
+                                    .child(Icon::new(IconName::Folder).small()),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
                                     .flex_1()
-                                    .min_w(px(160.0))
-                                    .child(div().text_ellipsis().child(recent.name.clone()))
                                     .child(
                                         div()
                                             .text_ellipsis()
+                                            .font_semibold()
+                                            .child(recent.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_ellipsis()
+                                            .text_size(px(11.0))
                                             .text_color(rgb(MUTED))
-                                            .child(path.display().to_string()),
+                                            .child(path_label),
                                     ),
                             )
-                            .child(action_button("open-recent", "Open").on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.open_project(path.clone(), Some(id), None, window, cx);
-                                },
-                            )))
-                            .child(
-                                action_button("locate-recent", "Locate").on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        this.choose_folder(
-                                            "Locate Bee Project",
-                                            move |this, path, window, cx| {
-                                                this.open_project(path, Some(id), None, window, cx);
-                                            },
-                                            window,
-                                            cx,
-                                        );
-                                    },
-                                )),
-                            )
-                            .child(action_button("remove-recent", "Remove").on_click(
-                                cx.listener(move |this, _, _, cx| this.remove_recent(id, cx)),
-                            ))
+                            .when(unavailable, |row| {
+                                row.child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(rgb(WARNING))
+                                        .child("Unavailable"),
+                                )
+                            }),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_project(path.clone(), Some(id), None, window, cx);
                     })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .pt_1()
+                    .child(
+                        action_button("locate-recent", "Locate…")
+                            .ghost()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.choose_folder(
+                                    "Locate Bee Project",
+                                    move |this, path, window, cx| {
+                                        this.open_project(path, Some(id), None, window, cx);
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        action_button("remove-recent", "Remove").ghost().on_click(
+                            cx.listener(move |this, _, _, cx| this.remove_recent(id, cx)),
+                        ),
+                    ),
             )
     }
 
@@ -196,8 +425,16 @@ impl Workbench {
         workbench: &WeakEntity<Self>,
         action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + Clone + 'static,
     ) -> PopupMenuItem {
+        Self::project_menu_action(Self::menu_item(label, selector), workbench, action)
+    }
+
+    fn project_menu_action(
+        item: PopupMenuItem,
+        workbench: &WeakEntity<Self>,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + Clone + 'static,
+    ) -> PopupMenuItem {
         let workbench = workbench.clone();
-        Self::menu_item(label, selector).on_click(move |_, window, cx| {
+        item.on_click(move |_, window, cx| {
             let workbench = workbench.clone();
             let action = action.clone();
             window.defer(cx, move |window, cx| {
@@ -219,7 +456,7 @@ impl Workbench {
             "New Project...",
             "file-new-project",
             workbench,
-            Self::choose_project_location,
+            |this, window, cx| this.new_project_dialog(window, cx),
         ))
         .item(Self::project_menu_item(
             "Open Project...",
@@ -251,20 +488,66 @@ impl Workbench {
         let session = self.active_session().unwrap();
         let manifest = session.project.manifest();
         let current = session.saved.id();
-        menu = menu.min_w(px(226.0)).max_w(px(340.0)).scrollable(true);
+        menu = menu.min_w(px(280.0)).max_w(px(340.0)).scrollable(true);
         for (index, entry) in manifest.scenes.iter().enumerate() {
             let id = entry.id;
-            let marker = match (id == current, id == manifest.startup_scene) {
-                (true, true) => "[Current, Startup] ",
-                (true, false) => "[Current] ",
-                (false, true) => "[Startup] ",
-                (false, false) => "",
-            };
-            menu = menu.item(Self::project_menu_item(
-                format!("{marker}{}", entry.name),
-                format!("open-scene-{index}"),
+            let selected = id == current;
+            let startup = id == manifest.startup_scene;
+            let name = SharedString::from(entry.name.clone());
+            let item = PopupMenuItem::element(move |_, _| {
+                let tooltip = name.clone();
+                div()
+                    .id(SharedString::from(format!("open-scene-{index}")))
+                    .debug_selector(move || format!("open-scene-{index}"))
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_1p5()
+                    .px_1()
+                    .rounded_sm()
+                    .when(selected, |row| row.bg(rgb(SELECTED)))
+                    .child(
+                        Icon::new(if selected {
+                            IconName::Check
+                        } else {
+                            IconName::Frame
+                        })
+                        .xsmall()
+                        .text_color(rgb(if selected {
+                            ACCENT
+                        } else {
+                            MUTED
+                        })),
+                    )
+                    .child(div().flex_1().min_w_0().text_ellipsis().child(name.clone()))
+                    .when(selected, |row| {
+                        row.child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(rgb(ACCENT))
+                                .child("Current"),
+                        )
+                    })
+                    .when(startup, |row| {
+                        row.child(
+                            div()
+                                .rounded_sm()
+                                .px_1()
+                                .bg(rgb(WARNING_BG))
+                                .text_color(rgb(WARNING))
+                                .text_size(px(11.0))
+                                .child("Startup"),
+                        )
+                    })
+                    .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            });
+            menu = menu.item(Self::project_menu_action(
+                item,
                 workbench,
-                move |this, window, cx| this.open_scene(None, id, window, cx),
+                move |this, window, cx| {
+                    this.open_scene(None, id, window, cx);
+                },
             ));
         }
         menu.separator()
@@ -326,13 +609,151 @@ impl Workbench {
             )
     }
 
-    fn choose_project_location(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.choose_folder(
-            "Choose a location for the Bee project",
-            |this, directory, window, cx| this.scene_form(Form::Project(directory), window, cx),
-            window,
-            cx,
-        );
+    fn new_project_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.project_busy() {
+            self.scene_form(Form::Project, window, cx);
+        }
+    }
+
+    pub(super) fn confirm_project_action(
+        &mut self,
+        title: impl Into<SharedString>,
+        detail: &'static str,
+        (primary, alternate): (&'static str, Option<&'static str>),
+        chosen: impl FnOnce(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project_busy() {
+            return;
+        }
+        self.projects.as_mut().unwrap().busy = true;
+        let (answer, response) = async_channel::bounded(1);
+        let title = title.into();
+        let width = (window.viewport_size().width - px(24.0)).min(px(460.0));
+        let top = ((window.viewport_size().height - px(186.0)) / 2.0).max(px(12.0));
+        let choices: Vec<_> = [
+            (None, "project-confirm-cancel", Some("Cancel")),
+            (Some(1), "project-confirm-discard", alternate),
+            (Some(0), "project-confirm-accept", Some(primary)),
+        ]
+        .into_iter()
+        .filter_map(|(choice, id, label)| {
+            Some((
+                choice,
+                id,
+                label?,
+                cx.focus_handle().tab_index(0).tab_stop(true),
+            ))
+        })
+        .collect();
+        let default_focus = choices[0].3.clone();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let close = answer.clone();
+            let confirm = answer.clone();
+            let answer = answer.clone();
+            let focused_choices = choices.clone();
+            let choices = choices.clone();
+            dialog
+                .w(width)
+                .margin_top(top)
+                .p_5()
+                .title(dialog_heading(title.clone(), detail))
+                .confirm()
+                .when(alternate == Some("Discard"), |dialog| {
+                    dialog.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_color(rgb(MUTED))
+                            .child(Icon::new(IconName::Info).xsmall())
+                            .child("Save keeps the draft and the last applied flow."),
+                    )
+                })
+                .footer(move |_, _, _, _| {
+                    choices
+                        .iter()
+                        .enumerate()
+                        .map(|(index, &(choice, id, label, ref focus))| {
+                            let answer = answer.clone();
+                            let next = choices[(index + 1) % choices.len()].3.clone();
+                            let previous = choices[(index + choices.len() - 1) % choices.len()]
+                                .3
+                                .clone();
+                            let (fill, color, border) = match choice {
+                                Some(0) => (ACCENT, CONTENT, ACCENT),
+                                Some(1) => (ERROR_BG, ERROR, ERROR),
+                                _ => (PANEL, TEXT, PANEL),
+                            };
+                            div()
+                                .id(id)
+                                .debug_selector(move || id.into())
+                                .key_context("ProjectConfirmation")
+                                .track_focus(focus)
+                                .cursor_pointer()
+                                .rounded_sm()
+                                .border_1()
+                                .border_color(rgb(border))
+                                .bg(rgb(fill))
+                                .text_color(rgb(color))
+                                .px_3()
+                                .py_1()
+                                .hover(|style| {
+                                    style.bg(rgb(if choice.is_none() { HOVER } else { fill }))
+                                })
+                                .focus(|style| {
+                                    style.border_color(rgb(if choice == Some(0) {
+                                        TEXT
+                                    } else {
+                                        ACCENT
+                                    }))
+                                })
+                                .child(label)
+                                .on_action(move |_: &crate::FocusNext, window, _| {
+                                    window.focus(&next)
+                                })
+                                .on_action(move |_: &crate::FocusPrevious, window, _| {
+                                    window.focus(&previous)
+                                })
+                                .on_click(move |_, window, cx| {
+                                    if let Some(choice) = choice {
+                                        let _ = answer.try_send(choice);
+                                    }
+                                    answer.close();
+                                    window.close_dialog(cx);
+                                })
+                        })
+                        .collect()
+                })
+                // 按 Enter 时只执行当前聚焦的按钮，避免自动保存或恢复。
+                .on_ok(move |_, window, _| {
+                    let Some((choice, ..)) = focused_choices
+                        .iter()
+                        .find(|(_, _, _, focus)| focus.is_focused(window))
+                    else {
+                        return false;
+                    };
+                    if let Some(choice) = *choice {
+                        let _ = confirm.try_send(choice);
+                    }
+                    true
+                })
+                .on_close(move |_, _, _| {
+                    close.close();
+                })
+        });
+        window.focus(&default_focus);
+        cx.spawn_in(window, async move |view, cx| {
+            let response = response.recv().await;
+            let _ = view.update_in(cx, |this, window, cx| {
+                this.projects.as_mut().unwrap().busy = false;
+                if let Ok(response) = response {
+                    chosen(this, response, window, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn scene_form(&self, form: Form, window: &mut Window, cx: &mut Context<Self>) {
@@ -340,90 +761,212 @@ impl Workbench {
             .project_titles()
             .map(|(_, scene)| scene)
             .unwrap_or_default();
-        let (title, command, suggestion) = match &form {
-            Form::Project(_) => ("New Project", "Create", "New Project".into()),
-            Form::Scene => ("New Scene", "Create", "New Scene".into()),
-            Form::Copy => ("Copy Saved Scene", "Copy", format!("{current} Copy").into()),
-            Form::Rename => ("Rename Scene", "Rename", current),
+        let (title, subtitle, command, suggestion) = match form {
+            Form::Project => (
+                "New Project",
+                "Choose a location and the first scene template.",
+                "Create",
+                "New Project".into(),
+            ),
+            Form::Scene => (
+                "New Scene",
+                "Choose a name and template for the scene.",
+                "Create",
+                "New Scene".into(),
+            ),
+            Form::Copy => (
+                "Copy Saved Scene",
+                "Copy the last saved version of this scene.",
+                "Copy",
+                format!("{current} Copy").into(),
+            ),
+            Form::Rename => (
+                "Rename Scene",
+                "Enter a new name for this scene.",
+                "Rename",
+                current,
+            ),
         };
+        let is_project = matches!(form, Form::Project);
+        let has_template = matches!(form, Form::Project | Form::Scene);
         let name = cx.new(|cx| InputState::new(window, cx).default_value(suggestion));
-        let template = matches!(&form, Form::Project(_) | Form::Scene)
-            .then(|| select(vec!["Built-in Example", "Blank"], window, cx));
-        let placement = matches!(&form, Form::Project(_)).then(|| {
-            select(
-                vec![
-                    "Create a project subfolder",
-                    "Use the selected empty folder",
-                ],
-                window,
-                cx,
-            )
-        });
+        let options = Rc::new(RefCell::new(FormOptions::default()));
         let workbench = cx.weak_entity();
-        let width = (window.viewport_size().width - px(24.0)).min(px(480.0));
-        window.open_dialog(cx, move |dialog, _, _| {
-            let body = div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child("Name")
-                .child(
-                    div()
-                        .id("scene-name-input")
-                        .debug_selector(|| "scene-name-input".into())
-                        .child(Input::new(&name)),
-                )
-                .when_some(template.as_ref(), |body, template| {
-                    body.child("Template").child(
+        window.open_dialog(cx, move |dialog, window, _| {
+            let width = (window.viewport_size().width - px(24.0)).min(px(464.0));
+            let estimated_height = if is_project {
+                390.0
+            } else if has_template {
+                278.0
+            } else {
+                218.0
+            };
+            let choices = options.borrow();
+            let path_label = choices.directory.as_ref().map_or_else(
+                || "Select a folder".to_string(),
+                |path| path.display().to_string(),
+            );
+            let mut body = div().flex().flex_col().gap_3().child(field(
+                "Name",
+                div()
+                    .id("scene-name-input")
+                    .debug_selector(|| "scene-name-input".into())
+                    .child(Input::new(&name)),
+            ));
+            if is_project {
+                let browse_workbench = workbench.clone();
+                let browse_options = options.clone();
+                let folder_options = options.clone();
+                body = body
+                    .child(field(
+                        "Location",
                         div()
-                            .id("scene-template")
-                            .debug_selector(|| "scene-template".into())
-                            .child(Select::new(template)),
-                    )
-                })
-                .when_some(placement.as_ref(), |body, placement| {
-                    let Form::Project(directory) = &form else {
-                        unreachable!();
-                    };
-                    body.child("Location")
-                        .child(div().text_ellipsis().child(directory.display().to_string()))
+                            .flex()
+                            .items_center()
+                            .min_w_0()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(rgb(BORDER))
+                            .bg(rgb(CONTENT))
+                            .pl_2()
+                            .child(
+                                div()
+                                    .id("project-location")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_ellipsis()
+                                    .child(path_label.clone())
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(path_label.clone()).build(window, cx)
+                                    }),
+                            )
+                            .child(
+                                action_button("browse-project-location", "Browse…")
+                                    .ghost()
+                                    .on_click(move |_, window, cx| {
+                                        let options = browse_options.clone();
+                                        let _ = browse_workbench.update(cx, |this, cx| {
+                                            this.choose_folder(
+                                                "Choose a location for the Bee project",
+                                                move |_, path, window, _| {
+                                                    options.borrow_mut().directory = Some(path);
+                                                    window.refresh();
+                                                },
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    }),
+                            ),
+                    ))
+                    .child(
+                        div().debug_selector(|| "project-placement".into()).child(
+                            Checkbox::new("use-selected-folder")
+                                .label("Use the selected empty folder")
+                                .checked(choices.in_place)
+                                .small()
+                                .on_click(move |checked, window, _| {
+                                    folder_options.borrow_mut().in_place = *checked;
+                                    window.refresh();
+                                }),
+                        ),
+                    );
+            }
+            if has_template {
+                body = body.child(field(
+                    if is_project {
+                        "First scene template"
+                    } else {
+                        "Template"
+                    },
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
                         .child(
-                            div()
-                                .id("project-placement")
-                                .debug_selector(|| "project-placement".into())
-                                .child(Select::new(placement)),
+                            div().flex().gap_1p5().children(
+                                [
+                                    ("scene-template-example", "Built-in Example", false),
+                                    ("scene-template-blank", "Blank", true),
+                                ]
+                                .into_iter()
+                                .map(|(id, label, blank)| {
+                                    let options = options.clone();
+                                    action_button(id, label)
+                                        .selected(choices.blank == blank)
+                                        .on_click(move |_, window, _| {
+                                            options.borrow_mut().blank = blank;
+                                            window.refresh();
+                                        })
+                                }),
+                            ),
                         )
-                });
+                        .child(div().text_size(px(11.0)).text_color(rgb(MUTED)).child(
+                            if choices.blank {
+                                "A camera and background. No objects or lights."
+                            } else {
+                                "Two cubes, a ground plane and one point light."
+                            },
+                        )),
+                ));
+            }
+            if let Some(error) = choices.error {
+                body = body.child(
+                    div()
+                        .debug_selector(|| "project-form-error".into())
+                        .rounded_sm()
+                        .bg(rgb(ERROR_BG))
+                        .px_2()
+                        .py_1()
+                        .text_color(rgb(ERROR))
+                        .child(error),
+                );
+            }
+            drop(choices);
+
             dialog
                 .w(width)
-                .title(title)
+                .margin_top(
+                    ((window.viewport_size().height - px(estimated_height)) / 2.0).max(px(12.0)),
+                )
+                .p_5()
+                .title(dialog_heading(title, subtitle))
                 .confirm()
                 .footer(|ok, cancel, window, cx| {
                     vec![cancel(window, cx), confirm_button(ok(window, cx))]
                 })
-                .button_props(DialogButtonProps::default().ok_text(command))
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(command)
+                        .cancel_variant(ButtonVariant::Ghost),
+                )
                 .child(body)
                 .on_ok({
                     let workbench = workbench.clone();
                     let form = form.clone();
                     let name = name.clone();
-                    let template = template.clone();
-                    let placement = placement.clone();
+                    let options = options.clone();
                     move |_, window, cx| {
                         let name = name.read(cx).value().trim().to_string();
-                        let blank = template
-                            .as_ref()
-                            .and_then(|state| state.read(cx).selected_value().copied())
-                            == Some("Blank");
-                        let in_place = placement
-                            .as_ref()
-                            .and_then(|state| state.read(cx).selected_value().copied())
-                            == Some("Use the selected empty folder");
+                        let mut choices = options.borrow_mut();
+                        let error = if name.is_empty() {
+                            Some("Enter a name.")
+                        } else if is_project && choices.directory.is_none() {
+                            Some("Choose a project location.")
+                        } else {
+                            None
+                        };
+                        if let Some(error) = error {
+                            choices.error = Some(error);
+                            window.refresh();
+                            return false;
+                        }
+                        let choices = choices.clone();
                         let workbench = workbench.clone();
                         let form = form.clone();
                         window.defer(cx, move |window, cx| {
                             let _ = workbench.update(cx, |this, cx| {
-                                this.submit_scene_form(form, name, blank, in_place, window, cx);
+                                this.submit_scene_form(form, choices, name, window, cx);
                             });
                         });
                         true
@@ -435,24 +978,20 @@ impl Workbench {
     fn submit_scene_form(
         &mut self,
         form: Form,
+        options: FormOptions,
         name: String,
-        blank: bool,
-        in_place: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if name.is_empty() {
-            self.project_notice(Err("Name is required".into()), cx);
-            return;
-        }
-        let document = if blank {
+        let document = if options.blank {
             SceneDocument::blank
         } else {
             SceneDocument::builtin
         };
         match form {
-            Form::Project(directory) => {
-                self.new_project(directory, in_place, name, document(), window, cx)
+            Form::Project => {
+                let directory = options.directory.expect("validated project location");
+                self.new_project(directory, options.in_place, name, document(), window, cx)
             }
             Form::Scene => self.new_scene(name, document(), window, cx),
             Form::Copy | Form::Rename => {
@@ -494,20 +1033,18 @@ impl Workbench {
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
                 .w(width)
+                .p_4()
                 .title(div().text_ellipsis().child(format!("Delete {name}?")))
                 .confirm()
                 .footer(|ok, cancel, window, cx| {
                     vec![cancel(window, cx), confirm_button(ok(window, cx))]
                 })
-                .button_props(DialogButtonProps::default().ok_text("Delete"))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(label)
-                        .child(Select::new(&select)),
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text("Delete")
+                        .ok_variant(ButtonVariant::Danger),
                 )
+                .child(field(label, Select::new(&select)))
                 .on_ok({
                     let select = select.clone();
                     let workbench = workbench.clone();
@@ -557,19 +1094,20 @@ impl Workbench {
                     div()
                         .id("recovery-error")
                         .debug_selector(|| "recovery-error".into())
-                        .text_ellipsis()
-                        .child(error.clone())
-                        .tooltip({
-                            let error = error.clone();
-                            move |window, cx| Tooltip::new(error.clone()).build(window, cx)
-                        }),
+                        .bg(rgb(ERROR_BG))
+                        .rounded_sm()
+                        .p_2()
+                        .max_h(px(140.0))
+                        .overflow_y_scroll()
+                        .text_color(rgb(ERROR))
+                        .child(error.clone()),
                 )
                 .when_some(scenes.as_ref(), |body, scenes| {
-                    body.child("Choose another scene")
-                        .child(Select::new(scenes))
+                    body.child(field("Choose another scene", Select::new(scenes)))
                 });
             dialog
                 .w(width)
+                .p_4()
                 .title("Scene could not be opened")
                 .confirm()
                 .button_props(DialogButtonProps::default().ok_text("Open Scene"))

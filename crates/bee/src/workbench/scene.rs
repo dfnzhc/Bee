@@ -1,8 +1,8 @@
-use super::{ACCENT, HOVER, MUTED, PANEL, SELECTED, TEXT};
+use super::theme::{ACCENT, BORDER, HOVER, MUTED, PANEL, SELECTED, TEXT};
 use crate::Bee;
 use bee_scene::SceneState;
 use gpui::{div, prelude::*, px, rgb, App, Div, Entity, KeyDownEvent, SharedString};
-use gpui_component::{Icon, IconName, Sizable, StyledExt};
+use gpui_component::{ActiveTheme, Icon, IconName, Sizable, StyledExt};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Item {
@@ -87,6 +87,7 @@ fn heading(name: &'static str, count: usize) -> Div {
         .pb_0p5()
         .px_2()
         .text_size(px(11.0))
+        .font_semibold()
         .text_color(rgb(MUTED))
         .child(name)
         .child(count.to_string())
@@ -113,16 +114,16 @@ fn item_row(
         .px_2()
         .rounded_sm()
         .border_1()
-        .border_color(rgb(if selected { ACCENT } else { PANEL }))
+        .border_color(rgb(if selected { SELECTED } else { PANEL }))
         .bg(rgb(if selected { SELECTED } else { PANEL }))
         .text_color(rgb(TEXT))
         .cursor_pointer()
         .hover(|style| style.bg(rgb(if selected { SELECTED } else { HOVER })))
         .focus(|style| style.border_color(rgb(ACCENT)))
-        .child(Icon::new(item.icon()).xsmall())
+        .child(Icon::new(item.icon()).xsmall().text_color(rgb(MUTED)))
         .child(div().flex_1().min_w_0().text_ellipsis().child(item.label()))
         .when(selected, |row| {
-            row.child(Icon::new(IconName::Check).xsmall())
+            row.child(Icon::new(IconName::Check).xsmall().text_color(rgb(ACCENT)))
         })
         .on_click(move |_, _, cx| select(&bee, &selection, Some(item), cx))
         .on_key_down(move |event: &KeyDownEvent, _, cx| {
@@ -177,6 +178,8 @@ pub(super) fn scene_list(
             div()
                 .debug_selector(|| "scene-instances-empty".into())
                 .px_2()
+                .py_1()
+                .text_size(px(12.0))
                 .text_color(rgb(MUTED))
                 .child("No instances"),
         );
@@ -196,6 +199,8 @@ pub(super) fn scene_list(
             div()
                 .debug_selector(|| "scene-lights-empty".into())
                 .px_2()
+                .py_1()
+                .text_size(px(12.0))
                 .text_color(rgb(MUTED))
                 .child("No lights"),
         );
@@ -311,36 +316,137 @@ fn details(
     Some((item.label(), fields))
 }
 
-pub(super) fn properties(state: &SceneState, selection: &Selection) -> Div {
-    let Some((title, fields)) = selection
+pub(super) fn properties(state: &SceneState, selection: &Selection, cx: &App) -> Div {
+    let Some((item, (title, fields))) = selection
         .current(state)
-        .and_then(|item| details(state, item))
+        .and_then(|item| details(state, item).map(|details| (item, details)))
     else {
         let version = state.versions().scene;
         return div()
             .debug_selector(move || format!("properties-empty-{version}"))
+            .p_3()
             .text_color(rgb(MUTED))
-            .child("No selection");
+            .child(
+                div()
+                    .font_semibold()
+                    .text_color(rgb(TEXT))
+                    .child("No selection"),
+            )
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .child("Select an object in Scene to inspect its properties."),
+            );
     };
+    let mono = cx.theme().mono_font_family.clone();
+    let row = |key: &'static str, label, value| {
+        div()
+            .debug_selector(move || format!("property-{key}"))
+            .flex()
+            .flex_wrap()
+            .items_start()
+            .justify_between()
+            .gap_x_2()
+            .px_1p5()
+            .py_1()
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(rgb(MUTED))
+                    .child(label),
+            )
+            .child(
+                div()
+                    .font_family(mono.clone())
+                    .text_size(px(11.0))
+                    .text_color(rgb(TEXT))
+                    .child(value),
+            )
+    };
+    let mut content = div().flex().flex_col().child(
+        div()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .p_1p5()
+            .text_size(px(15.0))
+            .font_semibold()
+            .child(Icon::new(item.icon()).xsmall().text_color(rgb(MUTED)))
+            .child(title),
+    );
+    if let Item::Instance(index) = item {
+        let instance = &state.scene().instances[index];
+        let transform = instance.transform;
+        let identity = bee_scene::Transform3::identity().to_array();
+        content = content
+            .child(
+                div()
+                    .px_1p5()
+                    .pb_2()
+                    .text_size(px(11.0))
+                    .text_color(rgb(MUTED))
+                    .child(format!(
+                        "Mesh {} · Material {}",
+                        instance.geometry, instance.material
+                    )),
+            )
+            .child(property_section("Transform"))
+            .child(row(
+                "translation-x",
+                "Translation X",
+                format!("{:.3}", transform.m41),
+            ))
+            .child(row(
+                "translation-y",
+                "Translation Y",
+                format!("{:.3}", transform.m42),
+            ))
+            .child(row(
+                "translation-z",
+                "Translation Z",
+                format!("{:.3}", transform.m43),
+            ));
+        if transform.to_array()[..12] == identity[..12] {
+            content = content.child(row("basis", "Basis", "Identity".to_string()));
+        } else {
+            content = content.children(
+                fields
+                    .iter()
+                    .filter(|(key, _, _)| key.starts_with("transform-"))
+                    .map(|(key, label, value)| row(key, *label, value.clone())),
+            );
+        }
+        content
+            .child(property_section("Material"))
+            .when(
+                state.scene().materials.get(instance.material).is_some(),
+                |material| material.child(row("material-type", "Type", "Diffuse".to_string())),
+            )
+            .children(
+                fields
+                    .into_iter()
+                    .filter(|(key, _, _)| *key == "albedo")
+                    .map(|(key, _, value)| row(key, "Linear RGB", value)),
+            )
+    } else {
+        content.child(property_section("Details")).children(
+            fields
+                .into_iter()
+                .map(|(key, label, value)| row(key, label, value)),
+        )
+    }
+}
+
+fn property_section(label: &'static str) -> Div {
     div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(div().font_semibold().text_color(rgb(TEXT)).child(title))
-        .children(fields.into_iter().map(|(key, label, value)| {
-            div()
-                .debug_selector(move || format!("property-{key}"))
-                .flex()
-                .flex_col()
-                .gap_0p5()
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(rgb(MUTED))
-                        .child(label),
-                )
-                .child(div().text_color(rgb(TEXT)).child(value))
-        }))
+        .mt_2()
+        .px_1p5()
+        .py_1()
+        .border_b_1()
+        .border_color(rgb(BORDER))
+        .text_size(px(11.0))
+        .text_color(rgb(MUTED))
+        .child(label)
 }
 
 #[cfg(test)]

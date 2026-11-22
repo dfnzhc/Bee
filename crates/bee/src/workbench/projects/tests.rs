@@ -190,8 +190,18 @@ impl<'a> Editor<'a> {
     }
 
     pub(crate) fn respond(&mut self, answer: &str) {
-        self.cx.cx.simulate_prompt_answer(answer);
-        self.draw();
+        let selector = match answer {
+            "Save" | "Restore Backup" => "project-confirm-accept",
+            "Discard" => "project-confirm-discard",
+            "Cancel" => "project-confirm-cancel",
+            _ => panic!("unexpected answer: {answer}"),
+        };
+        let bounds = self.cx.debug_bounds(selector).expect(selector);
+        self.cx.simulate_click(bounds.center(), Modifiers::none());
+        self.cx.run_until_parked();
+        if self.cx.cx.update(|cx| !cx.windows().is_empty()) {
+            self.draw();
+        }
     }
 
     fn current(&mut self) -> Option<Uuid> {
@@ -330,9 +340,14 @@ fn chooser_creates_reopens_locates_and_removes_projects() {
     assert!(fs::read_dir(empty.path()).unwrap().next().is_none());
 
     editor.click("new-project");
+    editor.form_name("Studio");
+    editor.click("browse-project-location");
+    editor.folder(None);
+    editor.click("confirm-project-form");
+    assert!(editor.cx.debug_bounds("project-form-error").is_some());
+    editor.click("browse-project-location");
     editor.folder(Some(location.path()));
     assert!(!location.path().join("Studio").exists());
-    editor.form_name("Studio");
     editor.click("confirm-project-form");
     let root = location.path().join("Studio");
     let opened = SceneProject::open(&root).unwrap();
@@ -371,11 +386,10 @@ fn chooser_creates_reopens_locates_and_removes_projects() {
     assert!(moved.join("project.beeproj").is_file());
 
     editor.click("new-project");
+    editor.click("browse-project-location");
     editor.folder(Some(empty.path()));
-    editor.click("scene-template");
-    editor.keys("down enter");
+    editor.click("scene-template-blank");
     editor.click("project-placement");
-    editor.keys("down enter");
     editor.click("confirm-project-form");
     let in_place = SceneProject::open(empty.path()).unwrap();
     let id = in_place.manifest().startup_scene;
@@ -436,6 +450,7 @@ fn moved_project_restores_both_scenes_and_assets() {
     let mut app = TestAppContext::single();
     let mut editor = Editor::new(&mut app, None);
     editor.click("new-project");
+    editor.click("browse-project-location");
     editor.folder(Some(source.path()));
     editor.form_name("Studio");
     editor.click("confirm-project-form");
@@ -484,8 +499,7 @@ fn moved_project_restores_both_scenes_and_assets() {
     assert_eq!(saved_example.scene, SceneDocument::builtin().scene);
     editor.menu("scene-menu", "new-scene");
     editor.form_name("Blank");
-    editor.click("scene-template");
-    editor.keys("down enter");
+    editor.click("scene-template-blank");
     editor.click("confirm-project-form");
     let blank = editor.current().unwrap();
     let saved_blank = edit_and_save(&mut editor, -45.0, -0.5);
@@ -642,10 +656,10 @@ fn scene_menu_switches_and_manages_scenes_and_saves_explicit_edits() {
     assert_eq!(updated.manifest().scenes[1].name, "Renamed");
 
     editor.menu("scene-menu", "new-scene");
-    editor.click("scene-template");
-    editor.keys("down enter");
+    editor.click("scene-template-blank");
     editor.click("confirm-project-form");
-    editor.respond("Discard");
+    editor.keys("tab");
+    editor.keys("enter");
     let blank = editor.current().unwrap();
     let updated = SceneProject::open(directory.path()).unwrap();
     assert!(updated
@@ -705,7 +719,7 @@ fn leave_confirmation_preserves_the_session_on_cancel_or_failure() {
     editor.edit_draft();
 
     editor.menu("scene-menu", "open-scene-1");
-    editor.respond("Cancel");
+    editor.keys("escape");
     editor.open(other.path());
     editor.respond("Cancel");
     editor.menu("scene-menu", "new-scene");
@@ -736,11 +750,15 @@ fn leave_confirmation_preserves_the_session_on_cancel_or_failure() {
     fs::write(&second_path, b"broken").unwrap();
     editor.menu("scene-menu", "open-scene-1");
     assert!(editor.cx.debug_bounds("recovery-error").is_some());
-    assert!(!editor.cx.cx.has_pending_prompt());
+    assert!(editor
+        .cx
+        .update(|_, cx| !editor.view.read(cx).project_busy()));
     editor.keys("escape");
     editor.menu("scene-menu", "delete-scene");
     editor.click("confirm-project-form");
-    assert!(!editor.cx.cx.has_pending_prompt());
+    assert!(editor
+        .cx
+        .update(|_, cx| !editor.view.read(cx).project_busy()));
     assert_eq!(editor.current(), Some(first));
     assert!(editor.dirty());
     fs::write(&second_path, valid).unwrap();
@@ -779,11 +797,9 @@ fn confirmed_exit_from_the_menu_and_window_honors_the_save_decision() {
             editor.menu("file-menu", "exit-bee");
         } else {
             assert!(!editor.cx.simulate_close());
+            editor.draw();
         }
-        editor
-            .cx
-            .cx
-            .simulate_prompt_answer(if from_menu { "Save" } else { "Discard" });
+        editor.respond(if from_menu { "Save" } else { "Discard" });
         editor.cx.run_until_parked();
         assert!(editor.cx.cx.update(|cx| cx.windows().is_empty()));
         let saved = project.read_scene(startup).unwrap().content;

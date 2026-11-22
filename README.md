@@ -29,10 +29,10 @@ $env:VK_LAYER_VALIDATE_SYNC = '1'
 
 ## 项目与场景
 
-1. 启动后在 `Bee Projects` 选择 `New Project`，选定位置，输入项目名称并选择 `Built-in Example` 或 `Blank`。默认在所选位置创建同名子目录。直接使用已选的空目录时，选择 `Use the selected empty folder`。点击 `Create` 后进入首个场景。
+1. 启动后在 `Bee Projects` 选择 `New Project`。在表单中输入项目名称，用 `Browse…` 选择位置，再选择 `Built-in Example` 或 `Blank` 作为首个场景模板。默认在所选位置创建同名子目录。直接使用已选的空目录时，选择 `Use the selected empty folder`。点击 `Create` 后进入首个场景。
 2. `File` > `Close Project` 返回项目选择页。用 `Recent Projects` 重新打开，或用 `Open Project` 选择包含 `project.beeproj` 的目录。工作台里的 `File` 菜单也能新建或打开项目。项目移动后可从新目录打开，或用最近列表的 `Locate` 更新位置。`Remove` 仅移除本机最近记录。
 3. 顶栏显示项目和当前场景名称。打开场景选择器可切换场景，或使用 `New Scene`、`Copy Saved Scene`、`Rename Scene`、`Set as Startup Scene`。复制读取来源场景已保存的版本。列表中的 `Current` 和 `Startup` 分别标出当前场景和下次打开项目时使用的场景。
-4. 旋转或缩放只改变本次浏览视角。需要下次从该视角开始时，在场景选择器选择 `Set Current View as Start View`，再用 `File` > `Save Scene` 或 `Ctrl+S` 保存。保存包含起始相机、Render Flow 草稿和最后一次应用成功的流程。场景名旁的 `*` 表示有未保存的改动。离开该场景时可选择 `Save`、`Discard` 或 `Cancel`。
+4. 旋转或缩放只改变本次浏览视角。需要下次从该视角开始时，在场景选择器选择 `Set Current View as Start View`，再用 `File` > `Save Scene` 或 `Ctrl+S` 保存。保存包含起始相机、Render Flow 草稿和最后一次应用成功的流程。场景名旁的 `Unsaved` 表示有未保存的改动。离开该场景时可选择 `Save`、`Discard` 或 `Cancel`。
 
 随项目一起移动或备份整个目录。`project.beeproj` 登记项目名称、场景及启动场景。`Scenes/<场景 ID>.beescene` 保存独立的场景文档。`Assets/` 存放项目共享资源。
 
@@ -45,10 +45,10 @@ $env:VK_LAYER_VALIDATE_SYNC = '1'
 - `File` > `Exit` 和窗口关闭按钮都先处理未保存改动，再等待在途渲染工作完成并释放资源。`View` 提供六个面板入口和 `Reset Layout`，可切换或恢复面板，以及重置布局。用 Tab 聚焦菜单或场景选择器，Enter 或空格打开，方向键选择条目，Enter 确认，Escape 关闭并返回对应按钮。
 - 默认布局从左至右是 `Scene`、`Viewport`、`Properties`，底部抽屉默认收起。点击底部 `Files`、`Console` 或 `Render Flow` 展开或切换，也可用 Tab 聚焦入口后按 Enter 或空格。再次选择抽屉中的当前入口，或使用底部右侧的收起按钮，可把空间还给视口。面板拖到其他停靠位置后，入口会聚焦新位置。`View` 也可显示或恢复面板。`Reset Layout` 恢复默认分区并收起抽屉，保留浏览位置、控制台历史与筛选，以及流程草稿和生效流程。
 - 在场景画面上按住鼠标左键拖动以旋转相机，滚动鼠标滚轮以缩放。
-- 使用视口单行工具栏中的 `Raster` 和 `Path tracing` 快捷按钮切换路径。切换时会修改当前流程草稿的渲染源并尝试应用整份草稿，按钮的 `active` 标记表示实际生效的路径。光追生效时，同一行显示当前样本数。
+- 使用视口单行工具栏中的 `Raster` 和 `Path tracing` 切换渲染模式。可用 Tab 聚焦，再按 Enter 或空格切换。切换会修改流程草稿的渲染源并尝试应用整份草稿。`active` 标记表示视口实际使用的模式，光追生效时 `Samples` 显示当前画面的样本数。
 - 在底部选择 `Render Flow` 标签，先选择节点的 `Output`，再选择目标节点的 `Input`，最后点击 `Apply flow`。节点可添加、移除、断开，色调映射节点可调整曝光；无效草稿或不可用的路径会说明原因并保留上一份有效流程。
-- 渲染画面铺满工具栏下方的区域，开合抽屉或调整窗口、面板大小后会按新的可绘制尺寸重新渲染。光追不可用时仍可使用光栅化，悬停在 `Path tracing unavailable` 按钮上可查看原因。视口内显示渲染或流程错误，悬停可查看完整提示。
-- 首次展开底部的 `Files` 会显示当前项目的 `Assets/`，工具栏下方显示正在浏览的路径。点击 `[Folder]` 进入子目录，使用 `Up` 返回上一级（到达 `Assets/` 后停用），用 `Refresh` 重新读取。通过 `Browse Folder…` 可显式选择外部目录，取消选择会保留当前位置，点击 `Back to Assets` 可返回项目资源根目录。同项目切换场景时保留浏览位置，切换项目后回到新项目的 `Assets/`。`[File]` 只显示名称，浏览不会写入、导入或打开文件。空目录或读取失败时会显示相应状态。
+- 渲染画面铺满工具栏下方的区域，开合抽屉或调整窗口、面板大小后会按新的可绘制尺寸重新渲染。光追不可用时仍可使用光栅化。用 Tab 聚焦 `Path tracing unavailable`，或将指针移到按钮上，即可查看设备原因。如果当前场景保存的是光追流程，视口会标明 `Raster preview`。渲染或流程错误也会在视口内显示。
+- 首次展开底部的 `Files` 会显示当前项目的 `Assets/`，工具栏下方显示正在浏览的路径。点击标记为 `Folder` 的行进入子目录，使用 `Up` 返回上一级（到达 `Assets/` 后停用），用 `Refresh` 重新读取。通过 `Browse Folder…` 可显式选择外部目录，取消选择会保留当前位置，点击 `Back to Assets` 可返回项目资源根目录。同项目切换场景时保留浏览位置，切换项目后回到新项目的 `Assets/`。`File` 行显示文件名称。空目录或读取失败时会显示相应状态。
 - 底部 `Console` 标签持续收取本次运行的设备报告、初始化失败、视口和 Render Flow 错误，以及可用的 Vulkan 验证警告与错误；每条消息标明 `Info`、`Warning` 或 `Error` 和来源。三个级别按钮分别开关筛选，隐藏消息仍保留在历史中；按钮可通过 Tab 聚焦、Enter 或空格操作。视口及流程面板原有的错误提示和终端输出继续保留。
 - 控制台最多保留 1000 条历史，后台队列最多容纳 256 条消息；超出容量时显示累计丢弃数量，提示不随级别筛选隐藏。关闭控制台面板后仍保留筛选和有界历史。
 

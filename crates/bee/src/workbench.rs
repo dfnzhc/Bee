@@ -11,7 +11,8 @@ use gpui_component::{
         StackPanel, TabPanel, ToggleZoom,
     },
     menu::{PopupMenu, PopupMenuItem},
-    Icon, IconName, Sizable, StyledExt, Theme, ThemeMode,
+    tooltip::Tooltip,
+    Icon, IconName, Sizable, StyledExt, TitleBar,
 };
 use std::future::Future;
 use std::path::PathBuf;
@@ -21,19 +22,15 @@ pub(crate) mod console;
 mod files;
 mod projects;
 mod scene;
+pub(crate) mod theme;
+
+pub(crate) use theme::init_theme;
+use theme::{ACCENT, BORDER, CHROME, CONTENT, HOVER, MUTED, PANEL, SELECTED, TEXT};
 
 #[cfg(test)]
 pub(crate) use projects::tests::Editor as ProjectEditor;
 
-const BACKGROUND: u32 = 0x1b1f20;
-const PANEL: u32 = 0x24292a;
-const BORDER: u32 = 0x454e4c;
-const TEXT: u32 = 0xe9efec;
-const MUTED: u32 = 0xb1bfba;
-const ACCENT: u32 = 0x79c8b0;
-const SELECTED: u32 = 0x344841;
-const HOVER: u32 = 0x333b39;
-const DRAWER_HEIGHT: Pixels = px(200.0);
+const DRAWER_HEIGHT: Pixels = px(264.0);
 
 fn prompt_folder(
     cx: &App,
@@ -61,27 +58,6 @@ fn prompt_folder(
             error => Err(format!("Folder selection failed: {error:?}")),
         }
     }
-}
-
-pub(crate) fn init_theme(cx: &mut App) {
-    Theme::change(ThemeMode::Dark, None, cx);
-    let theme = Theme::global_mut(cx);
-    theme.background = rgb(BACKGROUND).into();
-    theme.foreground = rgb(TEXT).into();
-    theme.border = rgb(BORDER).into();
-    theme.ring = rgb(ACCENT).into();
-    theme.tab_bar = rgb(BACKGROUND).into();
-    theme.tab_active = rgb(SELECTED).into();
-    theme.tab_active_foreground = rgb(TEXT).into();
-    theme.tab_foreground = rgb(MUTED).into();
-    theme.popover = rgb(PANEL).into();
-    theme.popover_foreground = rgb(TEXT).into();
-    theme.accent = rgb(SELECTED).into();
-    theme.accent_foreground = rgb(TEXT).into();
-    theme.secondary = rgb(PANEL).into();
-    theme.secondary_hover = rgb(HOVER).into();
-    theme.secondary_active = rgb(SELECTED).into();
-    theme.radius = px(4.0);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +100,17 @@ impl PanelKind {
             Self::Files => "files",
             Self::Console => "console",
             Self::Flow => "flow",
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            Self::Scene => IconName::Frame,
+            Self::Viewport => IconName::Eye,
+            Self::Properties => IconName::Settings,
+            Self::Files => IconName::Folder,
+            Self::Console => IconName::SquareTerminal,
+            Self::Flow => IconName::LayoutDashboard,
         }
     }
 }
@@ -216,10 +203,37 @@ impl Panel for WorkbenchPanel {
         div()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
+            .flex()
+            .items_center()
+            .gap_1p5()
             .text_size(px(12.0))
             .line_height(px(16.0))
             .text_ellipsis()
+            .child(Icon::new(self.kind.icon()).xsmall().text_color(rgb(MUTED)))
             .child(self.kind.title())
+    }
+
+    fn title_suffix(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        match self.kind {
+            PanelKind::Viewport => Some(self.bee.update(cx, |bee, cx| {
+                bee.viewport.toolbar(window, cx).into_any_element()
+            })),
+            PanelKind::Properties => Some(
+                div()
+                    .px_1p5()
+                    .rounded_sm()
+                    .bg(rgb(HOVER))
+                    .text_size(px(11.0))
+                    .text_color(rgb(MUTED))
+                    .child("Read only")
+                    .into_any_element(),
+            ),
+            _ => None,
+        }
     }
 
     fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -313,7 +327,7 @@ impl Panel for WorkbenchPanel {
 }
 
 impl Render for WorkbenchPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let kind = self.kind;
         let content = match kind {
             PanelKind::Scene => scene::scene_list(
@@ -324,7 +338,7 @@ impl Render for WorkbenchPanel {
             )
             .into_any_element(),
             PanelKind::Properties => {
-                scene::properties(&self.bee.read(cx).state, self.selection.read(cx))
+                scene::properties(&self.bee.read(cx).state, self.selection.read(cx), cx)
                     .into_any_element()
             }
             PanelKind::Files => self.files.render(cx).into_any_element(),
@@ -335,7 +349,10 @@ impl Render for WorkbenchPanel {
                 .render(self.bee.clone())
                 .into_any_element(),
             _ => self.bee.update(cx, |bee, cx| match kind {
-                PanelKind::Viewport => bee.viewport.render(&bee.state, cx).into_any_element(),
+                PanelKind::Viewport => bee
+                    .viewport
+                    .render(&bee.state, window, cx)
+                    .into_any_element(),
                 PanelKind::Flow => bee.viewport.flow.render(cx).into_any_element(),
                 PanelKind::Scene
                 | PanelKind::Properties
@@ -358,9 +375,14 @@ impl Render for WorkbenchPanel {
             .border_color(rgb(BORDER))
             .focus(|style| style.border_color(rgb(ACCENT)))
             .when(kind == PanelKind::Viewport, |this| this.flex().flex_col())
-            .when(kind != PanelKind::Viewport, |this| {
-                this.p_1p5().overflow_y_scroll()
-            })
+            .when(
+                matches!(kind, PanelKind::Scene | PanelKind::Properties),
+                |this| this.p_1p5().overflow_y_scroll(),
+            )
+            .when(
+                matches!(kind, PanelKind::Files | PanelKind::Console),
+                |this| this.overflow_y_scroll(),
+            )
             .child(content)
     }
 }
@@ -502,7 +524,7 @@ impl Workbench {
             dock.set_zoomed_out(window, cx);
             let weak = cx.entity().downgrade();
             let top = DockItem::h_split(
-                [200.0, 780.0, 220.0]
+                [200.0, 756.0, 244.0]
                     .into_iter()
                     .zip(panels)
                     .map(|(size, panel)| {
@@ -546,7 +568,10 @@ impl Workbench {
         &self.menu_focus[kind as usize]
     }
 
-    fn menu_item(label: impl Into<SharedString>, selector: impl Into<SharedString>) -> PopupMenuItem {
+    fn menu_item(
+        label: impl Into<SharedString>,
+        selector: impl Into<SharedString>,
+    ) -> PopupMenuItem {
         let label = label.into();
         let selector = selector.into();
         PopupMenuItem::element(move |_, _| {
@@ -643,7 +668,6 @@ impl Workbench {
             AppMenu::Scenes => ("scene-menu", "Scenes"),
         };
         let title = scene_name.unwrap_or_else(|| label.into());
-        let dirty = kind == AppMenu::Scenes && self.scene_dirty(cx);
         let popup = self
             .menu
             .as_ref()
@@ -668,23 +692,23 @@ impl Workbench {
                     .px_2()
                     .rounded_sm()
                     .border_1()
-                    .border_color(rgb(BACKGROUND))
+                    .border_color(rgb(if kind == AppMenu::Scenes {
+                        BORDER
+                    } else {
+                        CHROME
+                    }))
                     .cursor_pointer()
-                    .hover(|style| style.bg(rgb(PANEL)))
+                    .when(kind == AppMenu::Scenes, |this| this.bg(rgb(HOVER)))
+                    .hover(|style| style.bg(rgb(HOVER)))
                     .focus(|style| style.border_color(rgb(ACCENT)))
-                    .when(menu_open, |this| this.bg(rgb(PANEL)))
-                    .child(div().min_w_0().text_ellipsis().child(title))
-                    .when(dirty, |this| {
-                        this.child(
-                            div()
-                                .id("scene-dirty")
-                                .debug_selector(|| "scene-dirty".into())
-                                .flex_shrink_0()
-                                .text_color(rgb(ACCENT))
-                                .child("*"),
-                        )
+                    .when(menu_open, |this| this.bg(rgb(SELECTED)))
+                    .child(div().min_w_0().text_ellipsis().child(title.clone()))
+                    .when(kind == AppMenu::Scenes, |this| {
+                        this.child(Icon::new(IconName::ChevronDown).xsmall())
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(title.clone()).build(window, cx)
+                            })
                     })
-                    .child(Icon::new(IconName::ChevronDown).xsmall())
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, _| {
@@ -876,7 +900,8 @@ impl Workbench {
         div()
             .flex()
             .items_center()
-            .h(px(30.0))
+            .bg(rgb(CHROME))
+            .h(px(32.0))
             .flex_shrink_0()
             .px_2()
             .gap_1()
@@ -903,16 +928,18 @@ impl Workbench {
                     .tab_index(0)
                     .flex()
                     .items_center()
+                    .gap_1()
                     .h(px(24.0))
                     .px_2()
                     .rounded_sm()
                     .border_1()
-                    .border_color(rgb(BACKGROUND))
+                    .border_color(rgb(CHROME))
                     .text_color(rgb(if active { TEXT } else { MUTED }))
                     .cursor_pointer()
                     .when(active, |this| this.bg(rgb(SELECTED)))
                     .hover(|style| style.bg(rgb(if active { SELECTED } else { HOVER })))
                     .focus(|style| style.border_color(rgb(ACCENT)))
+                    .child(Icon::new(kind.icon()).xsmall())
                     .child(kind.title())
                     .on_click(cx.listener(move |this, _, window, cx| activate(this, window, cx)))
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
@@ -922,7 +949,7 @@ impl Workbench {
                     }))
             }))
             .when(self.drawer.open, |bar| {
-                bar.child(div().flex_1()).child(
+                bar.child(
                     Button::new("collapse-drawer")
                         .debug_selector(|| "collapse-drawer".into())
                         .icon(IconName::ChevronDown)
@@ -939,6 +966,26 @@ impl Workbench {
                         })),
                 )
             })
+            .child(div().flex_1())
+            .child({
+                let (label, color) = self.bee.read(cx).viewport.status();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .text_size(px(11.0))
+                    .text_color(rgb(MUTED))
+                    .child(div().size(px(6.0)).rounded_full().bg(rgb(color)))
+                    .child(label)
+                    .child(
+                        div()
+                            .pl_2()
+                            .ml_1()
+                            .border_l_1()
+                            .border_color(rgb(BORDER))
+                            .child("Vulkan"),
+                    )
+            })
     }
 }
 
@@ -948,14 +995,91 @@ impl Render for Workbench {
             .projects
             .as_ref()
             .is_none_or(projects::Projects::has_session);
-        let titles = self.project_titles();
+        let title_bar = TitleBar::new().h(px(46.0)).child(
+            div()
+                .flex()
+                .items_center()
+                .w_full()
+                .min_w_0()
+                .gap_1()
+                .tab_group()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_shrink_0()
+                        .gap_1p5()
+                        .pr_2()
+                        .mr_1()
+                        .border_r_1()
+                        .border_color(rgb(BORDER))
+                        .font_semibold()
+                        .child(
+                            Icon::new(IconName::Settings)
+                                .small()
+                                .text_color(rgb(ACCENT)),
+                        )
+                        .child("Bee"),
+                )
+                .child(self.menu_button(AppMenu::File, None, cx))
+                .when(show_workspace, |bar| {
+                    bar.child(self.menu_button(AppMenu::View, None, cx))
+                })
+                .when(!show_workspace, |bar| {
+                    bar.child(div().px_2().text_color(rgb(MUTED)).child("View"))
+                })
+                .when_some(self.project_titles(), |bar, (project, scene)| {
+                    let dirty = self.scene_dirty(cx);
+                    bar.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap_2()
+                            .child(self.menu_button(
+                                AppMenu::Scenes,
+                                Some(format!("{project} / {scene}").into()),
+                                cx,
+                            ))
+                            .child(
+                                div()
+                                    .id("scene-save-status")
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .flex_shrink_0()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(if dirty { theme::WARNING } else { MUTED }))
+                                    .when(dirty, |status| {
+                                        status.debug_selector(|| "scene-dirty".into()).child(
+                                            div()
+                                                .size(px(5.0))
+                                                .rounded_full()
+                                                .bg(rgb(theme::WARNING)),
+                                        )
+                                    })
+                                    .when(!dirty, |status| {
+                                        status.child(
+                                            Icon::new(IconName::Check)
+                                                .xsmall()
+                                                .text_color(rgb(ACCENT)),
+                                        )
+                                    })
+                                    .child(if dirty { "Unsaved" } else { "Saved" }),
+                            ),
+                    )
+                }),
+        );
         div()
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(BACKGROUND))
+            .bg(rgb(CONTENT))
             .text_color(rgb(TEXT))
             .text_size(px(13.0))
+            .child(title_bar)
             .on_action(cx.listener(|_, _: &crate::FocusNext, window, _| window.focus_next()))
             .on_action(cx.listener(|_, _: &crate::FocusPrevious, window, _| window.focus_prev()))
             .on_action(cx.listener(|this, _: &super::SaveScene, window, cx| {
@@ -968,33 +1092,6 @@ impl Render for Workbench {
             .when(show_workspace, |this| {
                 this.child(
                     div()
-                        .flex()
-                        .items_center()
-                        .h(px(34.0))
-                        .flex_shrink_0()
-                        .gap_3()
-                        .px_3()
-                        .border_b_1()
-                        .border_color(rgb(BORDER))
-                        .tab_group()
-                        .child(div().font_semibold().text_color(rgb(ACCENT)).child("Bee"))
-                        .child(self.menu_button(AppMenu::File, None, cx))
-                        .child(self.menu_button(AppMenu::View, None, cx))
-                        .when_some(titles, |header, (project, scene)| {
-                            header
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .max_w(px(280.0))
-                                        .text_ellipsis()
-                                        .text_color(rgb(MUTED))
-                                        .child(project),
-                                )
-                                .child(self.menu_button(AppMenu::Scenes, Some(scene), cx))
-                        }),
-                )
-                .child(
-                    div()
                         .flex_1()
                         .min_h_0()
                         .min_w_0()
@@ -1005,8 +1102,13 @@ impl Render for Workbench {
                 )
                 .child(self.drawer_bar(cx))
             })
-            .when(!show_workspace, |this| this.child(self.project_chooser(cx)))
+            .when(!show_workspace, |this| {
+                this.child(self.project_chooser(window, cx))
+            })
             .children(self.project_status())
+            .when(!show_workspace, |this| {
+                this.child(self.project_chooser_footer())
+            })
             .children(gpui_component::Root::render_dialog_layer(window, cx))
     }
 }
@@ -1120,6 +1222,7 @@ mod tests {
             cx.run_until_parked();
         };
 
+        click(cx, "flow-add-node");
         click(cx, "flow-add-raster");
         assert_eq!(
             cx.update(|_, cx| bee.read(cx).viewport.flow.draft().nodes().count()),
@@ -1136,7 +1239,9 @@ mod tests {
         });
 
         click(cx, "flow-disconnect-2");
+        assert!(cx.debug_bounds("flow-status").is_some());
         click(cx, "flow-apply");
+        assert!(cx.debug_bounds("flow-error").is_some());
         bee.update(cx, |bee, _| {
             bee.console.drain();
             assert!(bee.viewport.flow.error().is_some());
@@ -1525,12 +1630,13 @@ mod tests {
             ..Default::default()
         });
         redraw(cx, &workbench);
-        let add_button = cx.debug_bounds("flow-add-raster").unwrap();
+        let add_button = cx.debug_bounds("flow-add-node").unwrap();
         assert!(
             add_button.center().y > flow_bounds.top()
                 && add_button.center().y < flow_bounds.bottom(),
             "flow: {flow_bounds:?}, add: {add_button:?}"
         );
+        click(cx, &workbench, "flow-add-node");
         click(cx, &workbench, "flow-add-raster");
         cx.update(|window, cx| {
             bee.update(cx, |bee, cx| {
@@ -1539,6 +1645,7 @@ mod tests {
             });
         });
         redraw(cx, &workbench);
+        click(cx, &workbench, "flow-add-node");
         click(cx, &workbench, "flow-add-raster");
 
         cx.update(|_, cx| {
@@ -1730,7 +1837,8 @@ mod tests {
             assert_eq!(canvas.left(), viewport.left() + px(1.0));
             assert_eq!(canvas.right(), viewport.right() - px(1.0));
             assert_eq!(canvas.bottom(), viewport.bottom() - px(1.0));
-            assert_eq!(canvas.top(), toolbar.bottom());
+            assert_eq!(canvas.top(), viewport.top() + px(1.0));
+            assert!(toolbar.bottom() <= viewport.top());
             let raster = cx.debug_bounds("raster-mode").unwrap();
             let path = cx.debug_bounds("path-mode").unwrap();
             assert!(raster.right() <= path.left() && raster.top() == path.top());
@@ -1748,7 +1856,7 @@ mod tests {
                     "{scene:?}"
                 );
                 assert!(
-                    (properties.size.width - px(220.0) * side_scale)
+                    (properties.size.width - px(244.0) * side_scale)
                         .as_f64()
                         .abs()
                         <= 4.0,
@@ -1898,7 +2006,7 @@ mod tests {
 
         let flow_bounds = cx.debug_bounds("panel-content-flow").unwrap();
         for _ in 0..8 {
-            let add_button = cx.debug_bounds("flow-add-raster").unwrap();
+            let add_button = cx.debug_bounds("flow-add-node").unwrap();
             if add_button.center().y < flow_bounds.bottom() {
                 break;
             }
@@ -1914,7 +2022,7 @@ mod tests {
             );
             cx.run_until_parked();
         }
-        let add_button = cx.debug_bounds("flow-add-raster").unwrap();
+        let add_button = cx.debug_bounds("flow-add-node").unwrap();
         assert!(
             add_button.center().x >= flow_bounds.left()
                 && add_button.center().x < flow_bounds.right()
@@ -1928,6 +2036,8 @@ mod tests {
             size(px(640.0), px(426.0)),
             |_, _| root.clone(),
         );
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down enter");
         cx.run_until_parked();
         cx.update(|window, cx| window.focus(&workbench.read(cx).panels[5].read(cx).focus));
         cx.simulate_keystrokes("tab");

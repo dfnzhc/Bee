@@ -1,6 +1,10 @@
-use super::{prompt_folder, WorkbenchPanel, MUTED};
-use gpui::{div, prelude::*, rgb, Context, KeyDownEvent};
-use gpui_component::{button::Button, Disableable, Sizable};
+use super::theme::{BORDER, CHROME, CONTENT, ERROR, ERROR_BG, MUTED, PANEL};
+use super::{prompt_folder, WorkbenchPanel};
+use gpui::{div, prelude::*, px, rgb, Context, KeyDownEvent};
+use gpui_component::{
+    button::{Button, ButtonVariants},
+    Disableable, Icon, IconName, Sizable,
+};
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -184,6 +188,9 @@ impl Files {
                     .flex()
                     .flex_wrap()
                     .gap_1()
+                    .px_3()
+                    .py_1()
+                    .bg(rgb(CHROME))
                     .child(
                         Button::new("files-choose")
                             .small()
@@ -252,53 +259,116 @@ impl Files {
                 div()
                     .id("files-path")
                     .debug_selector(|| "files-path".into())
-                    .child(self.path.as_ref().map_or_else(
-                        || "No folder selected".to_string(),
-                        |path| path.display().to_string(),
-                    )),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .bg(rgb(PANEL))
+                    .border_b_1()
+                    .border_color(rgb(BORDER))
+                    .px_3()
+                    .py_1p5()
+                    .child(
+                        Icon::new(IconName::FolderOpen)
+                            .xsmall()
+                            .text_color(rgb(MUTED)),
+                    )
+                    .child(div().flex_1().min_w_0().text_ellipsis().child(
+                        self.path.as_ref().map_or_else(
+                            || "No folder selected".to_string(),
+                            |path| path.display().to_string(),
+                        ),
+                    ))
+                    .when(!self.loading && self.error.is_none(), |path| {
+                        path.child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(rgb(MUTED))
+                                .child(format!("{} items", self.entries.len())),
+                        )
+                    }),
             )
-            .child(div().text_color(rgb(MUTED)).child("Read-only browsing"))
-            .when(self.loading, |this| this.child("Loading folder..."))
+            .when(self.loading, |this| {
+                this.child(div().text_color(rgb(MUTED)).child("Loading folder…"))
+            })
             .when_some(self.error.clone(), |this, error| {
-                this.child(div().text_color(rgb(0xffa8a8)).child(error))
+                this.child(
+                    div()
+                        .debug_selector(|| "files-error".into())
+                        .bg(rgb(ERROR_BG))
+                        .rounded_sm()
+                        .p_2()
+                        .text_color(rgb(ERROR))
+                        .child(format!("Error: {error}")),
+                )
             })
             .when(
                 self.path.is_some()
                     && !self.loading
                     && self.error.is_none()
                     && self.entries.is_empty(),
-                |this| this.child("Empty folder"),
+                |this| {
+                    this.child(
+                        div()
+                            .p_4()
+                            .text_center()
+                            .text_color(rgb(MUTED))
+                            .child("This folder is empty."),
+                    )
+                },
             )
             .children(self.entries.iter().enumerate().map(|(index, entry)| {
                 let name = entry.path.file_name().unwrap_or_default().to_string_lossy();
+                let row = div()
+                    .flex()
+                    .items_center()
+                    .w_full()
+                    .gap_2()
+                    .child(
+                        Icon::new(if entry.directory {
+                            IconName::Folder
+                        } else {
+                            IconName::File
+                        })
+                        .xsmall()
+                        .text_color(rgb(MUTED)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_ellipsis()
+                            .child(name.into_owned()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(MUTED))
+                            .child(if entry.directory { "Folder" } else { "File" }),
+                    );
                 if entry.directory {
                     let path = entry.path.clone();
                     let key_path = path.clone();
                     let selector = format!("files-folder-{index}");
-                    div()
-                        .child(
-                            Button::new(("files-entry", index))
-                                .xsmall()
-                                .debug_selector(move || selector)
-                                .label(format!("[Folder] {name}"))
-                                .on_key_down(cx.listener(
-                                    move |panel, event: &KeyDownEvent, _, cx| {
-                                        if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                                        {
-                                            panel.files.navigate(Some(key_path.clone()), cx);
-                                        }
-                                    },
-                                ))
-                                .on_click(cx.listener(move |panel, _, _, cx| {
-                                    panel.files.navigate(Some(path.clone()), cx);
-                                })),
-                        )
+                    Button::new(("files-entry", index))
+                        .xsmall()
+                        .ghost()
+                        .w_full()
+                        .justify_start()
+                        .px_3()
+                        .h(px(28.0))
+                        .debug_selector(move || selector)
+                        .child(row)
+                        .on_key_down(cx.listener(move |panel, event: &KeyDownEvent, _, cx| {
+                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                panel.files.navigate(Some(key_path.clone()), cx);
+                            }
+                        }))
+                        .on_click(cx.listener(move |panel, _, _, cx| {
+                            panel.files.navigate(Some(path.clone()), cx);
+                        }))
                         .into_any_element()
                 } else {
-                    div()
-                        .text_ellipsis()
-                        .child(format!("[File] {name}"))
-                        .into_any_element()
+                    row.h(px(28.0)).px_3().bg(rgb(CONTENT)).into_any_element()
                 }
             }))
     }

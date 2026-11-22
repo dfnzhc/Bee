@@ -12,6 +12,7 @@ use gpui::{
 };
 use std::sync::Arc;
 use viewport::Viewport;
+use workbench::theme::{CONTENT, ERROR, MUTED, TEXT};
 use workbench::Workbench;
 
 actions!(bee, [FocusNext, FocusPrevious, SaveScene]);
@@ -76,13 +77,8 @@ impl Bee {
                         .send(DiagnosticLevel::Info, "Device", line.clone());
                 }
                 console.drain();
-                Self::with_scene(
-                    Some(Arc::new(backend)),
-                    lines,
-                    console,
-                    document,
-                )
-                .expect("valid initial scene")
+                Self::with_scene(Some(Arc::new(backend)), lines, console, document)
+                    .expect("valid initial scene")
             }
             Err(error) => Self::failure_with_console(format!("{error:#}"), console, document),
         }
@@ -140,7 +136,7 @@ impl Bee {
 }
 
 impl Render for Bee {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let position = self.state.camera().position();
         let scene_info = [
             format!(
@@ -159,8 +155,8 @@ impl Render for Bee {
             .gap_3()
             .on_action(cx.listener(|_, _: &FocusNext, window, _| window.focus_next()))
             .on_action(cx.listener(|_, _: &FocusPrevious, window, _| window.focus_prev()))
-            .bg(rgb(0x202326))
-            .text_color(rgb(0xf4f4f2))
+            .bg(rgb(CONTENT))
+            .text_color(rgb(TEXT))
             .p_6()
             .child("Bee")
             .child(
@@ -170,7 +166,7 @@ impl Render for Bee {
                     .min_h_0()
                     .gap_4()
                     // 并排显示视口和设备报告。
-                    .child(self.viewport.render(&self.state, cx))
+                    .child(self.viewport.render(&self.state, window, cx))
                     .child(
                         div()
                             .id("device-info")
@@ -181,11 +177,7 @@ impl Render for Bee {
                             .flex()
                             .flex_col()
                             .gap_2()
-                            .text_color(if self.failed {
-                                rgb(0xffa8a8)
-                            } else {
-                                rgb(0xd1d7d4)
-                            })
+                            .text_color(rgb(if self.failed { ERROR } else { MUTED }))
                             .child(self.viewport.flow.render(cx))
                             .child("Device information")
                             .children(
@@ -216,6 +208,10 @@ fn main() {
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: Some(gpui::TitlebarOptions {
+                        title: Some("Bee".into()),
+                        ..gpui_component::TitleBar::title_bar_options()
+                    }),
                     ..Default::default()
                 },
                 |window, cx| {

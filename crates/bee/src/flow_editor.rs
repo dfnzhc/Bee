@@ -1,6 +1,16 @@
+use super::workbench::theme::{
+    ACCENT, BORDER, CHROME, CONTENT, DISPLAY_PORT, ERROR, ERROR_BG, HOVER, LINEAR_PORT, MUTED,
+    PANEL, SELECTED, TEXT, WARNING, WARNING_BG,
+};
 use crate::Bee;
 use bee_renderer::{Module, ModuleGraph, NodeId, PortType, PreparedFlow, RenderFlow};
-use gpui::{div, prelude::*, rgb, Context, Div, KeyDownEvent, SharedString, Stateful, Window};
+use gpui::{div, prelude::*, px, rgb, Context, Div, KeyDownEvent, SharedString, Stateful, Window};
+use gpui_component::{
+    button::Button,
+    menu::{DropdownMenu, PopupMenuItem},
+    tooltip::Tooltip,
+    Icon, IconName, Sizable, StyledExt,
+};
 
 pub struct FlowEditor {
     flow: RenderFlow,
@@ -98,55 +108,94 @@ impl FlowEditor {
     }
 
     pub fn render(&self, cx: &mut Context<Bee>) -> impl IntoElement {
+        let draft = self.flow.draft();
         let mut nodes = Vec::new();
-        for (id, module) in self.flow.draft().nodes() {
+        let mut missing_input = None;
+        for (id, module) in draft.nodes() {
+            let missing = module.input_type().is_some()
+                && !draft.connections().iter().any(|&(_, to)| to == id);
             let mut card = div()
+                .w(px(216.0))
+                .max_w_full()
+                .flex_shrink_0()
                 .flex()
                 .flex_col()
                 .gap_1()
                 .p_2()
+                .rounded_md()
                 .border_1()
-                .border_color(rgb(0x52645f))
-                .bg(rgb(0x252d2b))
+                .border_color(rgb(if missing { WARNING } else { BORDER }))
+                .bg(rgb(PANEL))
                 .child(
                     div()
                         .flex()
+                        .items_center()
                         .justify_between()
-                        .child(format!("{} #{}", module_name(module), id.index()))
-                        .child(button(
-                            cx,
-                            format!("flow-remove-{}", id.index()),
-                            "Remove".into(),
-                            move |view, _, cx| {
-                                if view.viewport.flow.selected_output == Some(id) {
-                                    view.viewport.flow.selected_output = None;
-                                }
-                                view.viewport.flow.edit().remove(id);
-                                cx.notify();
-                            },
-                        )),
+                        .gap_1p5()
+                        .pb_1()
+                        .border_b_1()
+                        .border_color(rgb(BORDER))
+                        .child(
+                            Icon::new(module_icon(module))
+                                .xsmall()
+                                .text_color(rgb(MUTED)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .font_semibold()
+                                .min_w_0()
+                                .text_ellipsis()
+                                .child(module.label()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(rgb(MUTED))
+                                .child(format!("#{:02}", id.index())),
+                        )
+                        .child(
+                            button(
+                                cx,
+                                format!("flow-remove-{}", id.index()),
+                                Icon::new(IconName::Close).xsmall(),
+                                move |view, _, cx| {
+                                    if view.viewport.flow.selected_output == Some(id) {
+                                        view.viewport.flow.selected_output = None;
+                                    }
+                                    view.viewport.flow.edit().remove(id);
+                                    cx.notify();
+                                },
+                            )
+                            .bg(rgb(PANEL))
+                            .border_color(rgb(PANEL))
+                            .tooltip(|window, cx| Tooltip::new("Remove node").build(window, cx)),
+                        ),
                 );
             if let Some(input) = module.input_type() {
-                let source = self
-                    .flow
-                    .draft()
+                let source = draft
                     .connections()
                     .iter()
                     .find(|&&(_, target)| target == id)
-                    .and_then(|&(source, _)| {
-                        self.flow
-                            .draft()
-                            .module(source)
-                            .map(|module| (source, module))
-                    });
+                    .and_then(|&(source, _)| draft.module(source).map(|module| (source, module)));
+                if missing {
+                    missing_input.get_or_insert((id, module, input));
+                }
                 let connection = source.map_or_else(
-                    || "unconnected".to_string(),
-                    |(source, module)| format!("{} #{}", module_name(module), source.index()),
+                    || "Required input is unconnected".to_string(),
+                    |(source, module)| format!("From {} #{:02}", module.label(), source.index()),
                 );
-                card = card.child(button(
+                let port = button(
                     cx,
                     format!("flow-input-{}", id.index()),
-                    format!("Input {} ← {connection}", port_name(input)),
+                    port_label("Input", input).child(
+                        div()
+                            .min_w_0()
+                            .text_ellipsis()
+                            .text_color(rgb(if source.is_some() { MUTED } else { WARNING }))
+                            .text_size(px(11.0))
+                            .child(connection),
+                    ),
                     move |view, _, cx| {
                         let editor = &mut view.viewport.flow;
                         if let Some(source) = editor.selected_output.take() {
@@ -164,35 +213,47 @@ impl FlowEditor {
                         }
                         cx.notify();
                     },
-                ));
-                if source.is_some() {
-                    card = card.child(button(
-                        cx,
-                        format!("flow-disconnect-{}", id.index()),
-                        "Disconnect input".into(),
-                        move |view, _, cx| {
-                            view.viewport.flow.edit().disconnect(id);
-                            cx.notify();
-                        },
-                    ));
-                }
-            }
-            if let Some(output) = module.output_type() {
-                let selected = if self.selected_output == Some(id) {
-                    " (selected)"
-                } else {
-                    ""
-                };
-                card = card.child(button(
-                    cx,
-                    format!("flow-output-{}", id.index()),
-                    format!("Output {}{selected}", port_name(output)),
-                    move |view, _, cx| {
-                        view.viewport.flow.selected_output = Some(id);
-                        view.viewport.flow.error = None;
-                        cx.notify();
+                )
+                .flex_1()
+                .min_w_0();
+                card = card.child(div().flex().items_start().gap_1().child(port).when(
+                    source.is_some(),
+                    |row| {
+                        row.child(
+                            button(
+                                cx,
+                                format!("flow-disconnect-{}", id.index()),
+                                Icon::new(IconName::Close).xsmall(),
+                                move |view, _, cx| {
+                                    view.viewport.flow.edit().disconnect(id);
+                                    cx.notify();
+                                },
+                            )
+                            .flex_shrink_0()
+                            .px_1()
+                            .tooltip(|window, cx| {
+                                Tooltip::new("Disconnect input").build(window, cx)
+                            }),
+                        )
                     },
                 ));
+            }
+            if let Some(output) = module.output_type() {
+                let selected = self.selected_output == Some(id);
+                card = card.child(
+                    button(
+                        cx,
+                        format!("flow-output-{}", id.index()),
+                        port_label("Output", output)
+                            .when(selected, |label| label.child("Selected")),
+                        move |view, _, cx| {
+                            view.viewport.flow.selected_output = Some(id);
+                            view.viewport.flow.error = None;
+                            cx.notify();
+                        },
+                    )
+                    .when(selected, |button| button.bg(rgb(SELECTED))),
+                );
             }
             if let Module::ToneMapping { exposure_ev } = module {
                 card = card.child(
@@ -200,10 +261,11 @@ impl FlowEditor {
                         .flex()
                         .gap_2()
                         .items_center()
+                        .pt_1()
                         .child(button(
                             cx,
                             format!("flow-exposure-down-{}", id.index()),
-                            "−".into(),
+                            "−",
                             move |view, _, cx| {
                                 if let Some(Module::ToneMapping { exposure_ev }) =
                                     view.viewport.flow.edit().module_mut(id)
@@ -213,11 +275,15 @@ impl FlowEditor {
                                 cx.notify();
                             },
                         ))
-                        .child(format!("Exposure {exposure_ev:.1} EV"))
+                        .child(
+                            div()
+                                .text_color(rgb(MUTED))
+                                .child(format!("Exposure {exposure_ev:.1} EV")),
+                        )
                         .child(button(
                             cx,
                             format!("flow-exposure-up-{}", id.index()),
-                            "+".into(),
+                            "+",
                             move |view, _, cx| {
                                 if let Some(Module::ToneMapping { exposure_ev }) =
                                     view.viewport.flow.edit().module_mut(id)
@@ -231,82 +297,191 @@ impl FlowEditor {
             }
             nodes.push(card);
         }
+        let (status, color, fill) = if !self.flow.is_applied() {
+            ("Draft not applied", WARNING, WARNING_BG)
+        } else if self.preview_reason.is_some() {
+            ("Raster preview", WARNING, WARNING_BG)
+        } else {
+            ("Applied", TEXT, SELECTED)
+        };
+        let mode = if self.prepared.source() == Module::PathTracing {
+            "Path tracing"
+        } else {
+            "Raster"
+        };
+        let view = cx.weak_entity();
+        let add = Button::new("flow-add-node")
+            .debug_selector(|| "flow-add-node".into())
+            .small()
+            .icon(IconName::Plus)
+            .label("Add node")
+            .dropdown_menu(move |menu, _, _| {
+                [
+                    ("flow-add-raster", Module::Rasterization),
+                    ("flow-add-path", Module::PathTracing),
+                    ("flow-add-tone", Module::ToneMapping { exposure_ev: 0.0 }),
+                    ("flow-add-output", Module::ViewportOutput),
+                ]
+                .into_iter()
+                .fold(menu, |menu, (id, module)| {
+                    let view = view.clone();
+                    menu.item(
+                        PopupMenuItem::element(move |_, _| {
+                            div()
+                                .id(id)
+                                .debug_selector(move || id.into())
+                                .child(module.label())
+                        })
+                        .on_click(move |_, _, cx| {
+                            let _ = view.update(cx, |view, cx| {
+                                view.viewport.flow.edit().add(module);
+                                cx.notify();
+                            });
+                        }),
+                    )
+                })
+            });
+        let apply = button(cx, "flow-apply".into(), "Apply flow", |view, window, cx| {
+            view.viewport.apply_flow(&mut view.state, window, cx);
+        });
         div()
+            .size_full()
+            .min_h_0()
             .flex()
             .flex_col()
-            .gap_2()
-            .child("Render flow")
+            .bg(rgb(CONTENT))
+            .text_size(px(12.0))
             .child(
                 div()
-                    .text_color(rgb(0xa8c9bc))
-                    .child(if self.flow.is_applied() {
-                        "Flow applied"
-                    } else {
-                        "Draft not applied; previous flow remains active"
-                    }),
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(rgb(BORDER))
+                    .bg(rgb(CHROME))
+                    .child(
+                        div()
+                            .debug_selector(|| "flow-status".into())
+                            .rounded_sm()
+                            .px_2()
+                            .py_0p5()
+                            .bg(rgb(fill))
+                            .text_color(rgb(color))
+                            .child(status),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(MUTED))
+                            .child(format!("Viewport using {mode}")),
+                    )
+                    .child(div().flex_1())
+                    .child(add)
+                    .child(apply),
             )
-            .children(
-                self.error
-                    .clone()
-                    .map(|error| div().text_color(rgb(0xffa8a8)).child(error)),
-            )
-            .child("Select an output, then an input to connect.")
-            .child(button(
-                cx,
-                "flow-apply".into(),
-                "Apply flow".into(),
-                |view, window, cx| {
-                    view.viewport.apply_flow(&mut view.state, window, cx);
-                },
-            ))
             .child(
-                div().flex().flex_wrap().gap_1().children(
-                    [
-                        ("flow-add-raster", "Add raster", Module::Rasterization),
-                        ("flow-add-path", "Add path", Module::PathTracing),
-                        (
-                            "flow-add-tone",
-                            "Add tone",
-                            Module::ToneMapping { exposure_ev: 0.0 },
-                        ),
-                        ("flow-add-output", "Add output", Module::ViewportOutput),
-                    ]
-                    .into_iter()
-                    .map(|(id, label, module)| {
-                        button(cx, id.to_string(), label.into(), move |view, _, cx| {
-                            view.viewport.flow.edit().add(module);
-                            cx.notify();
-                        })
-                    }),
-                ),
+                div()
+                    .id("flow-cards")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_start()
+                            .gap_4()
+                            .p_3()
+                            .children(nodes),
+                    ),
             )
-            .children(nodes)
+            .when_some(self.error.clone(), |flow, error| {
+                flow.child(
+                    div()
+                        .debug_selector(|| "flow-error".into())
+                        .flex()
+                        .items_start()
+                        .gap_2()
+                        .px_3()
+                        .py_1()
+                        .bg(rgb(ERROR_BG))
+                        .text_color(rgb(ERROR))
+                        .child(Icon::new(IconName::TriangleAlert).xsmall())
+                        .child(format!(
+                            "{error}. The viewport still uses the last applied flow."
+                        )),
+                )
+            })
+            .when_some(missing_input.filter(|_| self.error.is_none()), |flow, (id, module, input)| {
+                flow.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_1()
+                        .bg(rgb(WARNING_BG))
+                        .text_color(rgb(WARNING))
+                        .child(Icon::new(IconName::TriangleAlert).xsmall())
+                        .child(format!(
+                            "{} #{:02} needs a {} input. The viewport still uses the last applied flow.",
+                            module.label(),
+                            id.index(),
+                            input.label(),
+                        )),
+                )
+            })
+            .when(self.error.is_none() && missing_input.is_none(), |flow| {
+                flow.child(
+                    div()
+                        .px_3()
+                        .pb_1()
+                        .text_size(px(11.0))
+                        .text_color(rgb(MUTED))
+                        .child("Select an output, then an input to connect."),
+                )
+            })
     }
 }
 
-fn module_name(module: Module) -> &'static str {
+fn module_icon(module: Module) -> IconName {
     match module {
-        Module::Rasterization => "Raster",
-        Module::PathTracing => "Path tracing",
-        Module::ToneMapping { .. } => "Tone mapping",
-        Module::ViewportOutput => "Viewport output",
+        Module::Rasterization => IconName::Frame,
+        Module::PathTracing => IconName::Sun,
+        Module::ToneMapping { .. } => IconName::Settings2,
+        Module::ViewportOutput => IconName::Eye,
     }
 }
 
-fn port_name(port: PortType) -> &'static str {
-    match port {
-        PortType::LinearSceneColor => "linear color",
-        PortType::DisplayColor => "display color",
-    }
+fn port_label(direction: &'static str, port: PortType) -> Div {
+    let color = match port {
+        PortType::LinearSceneColor => LINEAR_PORT,
+        PortType::DisplayColor => DISPLAY_PORT,
+    };
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_1()
+        .child(div().size(px(6.0)).rounded_full().bg(rgb(color)))
+        .child(
+            div()
+                .text_color(rgb(color))
+                .child(format!("{direction} · {}", port.label())),
+        )
 }
 
 fn button(
     cx: &mut Context<Bee>,
     id: String,
-    label: String,
+    label: impl IntoElement,
     action: impl Fn(&mut Bee, &mut Window, &mut Context<Bee>) + Clone + 'static,
 ) -> Stateful<Div> {
     let selector = id.clone();
+    let primary = id == "flow-apply";
     let click = action.clone();
     div()
         .id(SharedString::from(id))
@@ -314,9 +489,14 @@ fn button(
         .tab_index(0)
         .cursor_pointer()
         .px_2()
+        .py_0p5()
+        .rounded_sm()
         .border_1()
-        .border_color(rgb(0x647972))
-        .focus(|style| style.border_color(rgb(0xffffff)))
+        .border_color(rgb(BORDER))
+        .bg(rgb(if primary { ACCENT } else { PANEL }))
+        .text_color(rgb(if primary { CONTENT } else { TEXT }))
+        .hover(|style| style.bg(rgb(if primary { 0xa6c8ff } else { HOVER })))
+        .focus(|style| style.border_color(rgb(if primary { TEXT } else { ACCENT })))
         .child(label)
         .on_click(cx.listener(move |view, _, window, cx| click(view, window, cx)))
         .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
@@ -340,6 +520,10 @@ mod tests {
     #[test]
     fn gpui_edits_nodes_ports_parameters_and_rejects_invalid_flows() {
         let mut app = gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_component::init(cx);
+            crate::workbench::init_theme(cx);
+        });
         let (view, cx) = app.add_window_view(|_, _| Bee::failure("test device".into()));
         cx.simulate_resize(size(px(1100.0), px(1400.0)));
         cx.draw(
@@ -350,6 +534,7 @@ mod tests {
         cx.run_until_parked();
 
         let original = cx.update(|_, cx| view.read(cx).viewport.flow.active().clone());
+        click(cx, "flow-add-node");
         click(cx, "flow-add-raster");
         cx.update(|_, cx| {
             let editor = &view.read(cx).viewport.flow;

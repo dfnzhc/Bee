@@ -10,7 +10,7 @@ use bee::{
     scene_document::{PreparedScene, SceneDocument},
 };
 use bee_scene::Camera;
-use gpui::{App, Context, PromptButton, PromptLevel, Window};
+use gpui::{App, Context, Window};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -26,6 +26,7 @@ pub(super) struct Projects {
     session: Option<Session>,
     settings: Option<PathBuf>,
     recent: Vec<RecentProject>,
+    failed_recent: Option<Uuid>,
     busy: bool,
     notice: Option<(String, bool)>,
 }
@@ -99,6 +100,7 @@ impl Projects {
             session: None,
             settings,
             recent: Vec::new(),
+            failed_recent: None,
             busy: false,
             notice: None,
         };
@@ -126,6 +128,9 @@ impl Projects {
     }
 
     fn remember(&mut self, project: RecentProject) -> Result<(), String> {
+        if self.failed_recent == Some(project.id) {
+            self.failed_recent = None;
+        }
         self.recent.retain(|entry| entry.id != project.id);
         self.recent.insert(0, project);
         self.recent.truncate(12);
@@ -247,32 +252,6 @@ impl Workbench {
         .detach();
     }
 
-    fn confirm_project_action(
-        &mut self,
-        message: &str,
-        detail: Option<&str>,
-        buttons: &[PromptButton],
-        chosen: impl FnOnce(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.project_busy() {
-            return;
-        }
-        self.projects.as_mut().unwrap().busy = true;
-        let receiver = window.prompt(PromptLevel::Warning, message, detail, buttons, cx);
-        cx.spawn_in(window, async move |view, cx| {
-            let response = receiver.await;
-            let _ = view.update_in(cx, |this, window, cx| {
-                this.projects.as_mut().unwrap().busy = false;
-                if let Ok(response) = response {
-                    chosen(this, response, window, cx);
-                }
-            });
-        })
-        .detach();
-    }
-
     fn leave_scene(
         &mut self,
         commit: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) -> Result<Option<String>, String>
@@ -284,14 +263,11 @@ impl Workbench {
             return;
         }
         if self.scene_dirty(cx) {
+            let name = self.project_titles().unwrap().1;
             self.confirm_project_action(
-                "Save changes to the current scene?",
-                None,
-                &[
-                    PromptButton::ok("Save"),
-                    PromptButton::new("Discard"),
-                    PromptButton::cancel("Cancel"),
-                ],
+                format!("Save changes to {name}?"),
+                "Discarding will lose changes made since the last save.",
+                ("Save", Some("Discard")),
                 |this, answer, window, cx| {
                     match answer {
                         0 => {
@@ -406,7 +382,10 @@ impl Workbench {
                 let id = scene.unwrap_or(opened.project.manifest().startup_scene);
                 self.open_scene(Some(opened), id, window, cx);
             }
-            Err(error) => self.project_notice(Err(error), cx),
+            Err(error) => {
+                self.projects.as_mut().unwrap().failed_recent = expected;
+                self.project_notice(Err(error), cx);
+            }
         }
     }
 
@@ -499,11 +478,8 @@ impl Workbench {
         match result {
             Ok((opened, backup, prepared)) => self.confirm_project_action(
                 "Restore the previous saved scene?",
-                Some("The backup will replace the damaged or missing scene file."),
-                &[
-                    PromptButton::new("Restore Backup"),
-                    PromptButton::cancel("Cancel"),
-                ],
+                "The backup will replace the damaged or missing scene file.",
+                ("Restore Backup", None),
                 |this, answer, window, cx| {
                     if answer != 0 {
                         return;

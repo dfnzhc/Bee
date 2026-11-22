@@ -6,6 +6,15 @@ pub enum PortType {
     DisplayColor,
 }
 
+impl PortType {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::LinearSceneColor => "linear color",
+            Self::DisplayColor => "display color",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Module {
@@ -16,6 +25,15 @@ pub enum Module {
 }
 
 impl Module {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rasterization => "Raster",
+            Self::PathTracing => "Path tracing",
+            Self::ToneMapping { .. } => "Tone mapping",
+            Self::ViewportOutput => "Viewport output",
+        }
+    }
+
     pub fn input_type(self) -> Option<PortType> {
         match self {
             Self::ToneMapping { .. } => Some(PortType::LinearSceneColor),
@@ -167,13 +185,16 @@ impl ModuleGraph {
                 _ => return Err(format!("incompatible connection from {from:?} to {to:?}")),
             }
         }
-        for (index, module) in self.nodes.iter().enumerate() {
-            if module.is_some_and(|module| module.input_type().is_some())
-                && !self.connections.iter().any(|&(_, to)| to == NodeId(index))
+        for (id, module) in self.nodes() {
+            if let Some(port) = module
+                .input_type()
+                .filter(|_| !self.connections.iter().any(|&(_, to)| to == id))
             {
                 return Err(format!(
-                    "module {:?} is missing its required input",
-                    NodeId(index)
+                    "{} #{:02} is missing its required input ({})",
+                    module.label(),
+                    id.index(),
+                    port.label(),
                 ));
             }
         }

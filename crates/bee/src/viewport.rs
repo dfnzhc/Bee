@@ -3,6 +3,10 @@ mod queue;
 #[cfg(test)]
 mod project_acceptance;
 
+use super::workbench::theme::{
+    ACCENT, BORDER, CHROME, CONTENT, ERROR, ERROR_BG, HOVER, MUTED, SELECTED, TEXT, WARNING,
+    WARNING_BG,
+};
 use crate::flow_editor::FlowEditor;
 use crate::Bee;
 use bee::scene_document::{PreparedScene, SceneDocument};
@@ -10,10 +14,10 @@ use bee_renderer::Module;
 use bee_scene::{DisplayParameters, SceneState, Versions};
 use bee_vulkan::{Backend, DiagnosticLevel, DiagnosticSender, TestImage};
 use gpui::{
-    canvas, div, prelude::*, px, rgb, Bounds, Context, Corners, EventEmitter, MouseButton, Pixels,
-    Point, RenderImage, Window,
+    canvas, div, prelude::*, px, rgb, Bounds, Context, Corners, EventEmitter, FocusHandle,
+    MouseButton, Pixels, Point, RenderImage, Window,
 };
-use gpui_component::tooltip::Tooltip;
+use gpui_component::{tooltip::Tooltip, StyledExt};
 use queue::{Completed, RenderQueue, Request};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -67,6 +71,7 @@ pub struct Viewport {
     error: Option<String>,
     drag_position: Option<Point<Pixels>>,
     mode: RenderMode,
+    path_focus: Option<FocusHandle>,
     samples: u32,
     pub(crate) flow: FlowEditor,
     #[cfg(test)]
@@ -105,6 +110,7 @@ impl Viewport {
             error: None,
             drag_position: None,
             mode: RenderMode::from_source(flow.prepared().source()),
+            path_focus: None,
             samples: 0,
             flow,
             #[cfg(test)]
@@ -112,18 +118,22 @@ impl Viewport {
         }
     }
 
-    fn notice(&self) -> Option<String> {
-        if let Some(error) = &self.error {
-            Some(format!("Viewport error: {error} | See Console"))
+    fn notice(&self) -> Option<(DiagnosticLevel, String)> {
+        let error = if let Some(error) = &self.error {
+            format!("Viewport error: {error} | See Console")
         } else if let Some(error) = self.flow.error() {
-            Some(format!("{error} | See Render Flow"))
+            format!("{error} | See Render Flow")
         } else if self.backend.is_none() {
-            Some("Viewport unavailable | See Console".into())
+            "Viewport unavailable | See Console".into()
         } else {
-            self.flow
-                .preview_reason()
-                .map(|reason| format!("Raster preview | Path tracing unavailable: {reason}"))
-        }
+            return self.flow.preview_reason().map(|reason| {
+                (
+                    DiagnosticLevel::Warning,
+                    format!("Raster preview | Path tracing unavailable: {reason}"),
+                )
+            });
+        };
+        Some((DiagnosticLevel::Error, error))
     }
 
     pub(crate) fn path_unavailable(backend: Option<&Backend>) -> Option<String> {
@@ -164,13 +174,14 @@ impl Viewport {
     fn mode_button(
         &self,
         mode: RenderMode,
-        unavailable: Option<String>,
+        unavailable: Option<&str>,
+        focus: Option<&FocusHandle>,
         cx: &Context<Bee>,
     ) -> impl IntoElement {
-        let active = self.mode == mode;
-        let (id, index, width) = match mode {
-            RenderMode::Raster => ("raster-mode", 0, 104.0),
-            RenderMode::Path => ("path-mode", 1, 156.0),
+        let active = self.backend.is_some() && self.mode == mode;
+        let (id, index) = match mode {
+            RenderMode::Raster => ("raster-mode", 0),
+            RenderMode::Path => ("path-mode", 1),
         };
         let label = match (mode, active, unavailable.is_some()) {
             (RenderMode::Raster, true, _) => "Raster (active)",
@@ -183,24 +194,30 @@ impl Viewport {
             .id(id)
             .debug_selector(move || id.into())
             .tab_index(index)
-            .cursor_pointer()
+            .when_some(focus, |button, focus| button.track_focus(focus))
+            .when(unavailable.is_none(), |button| button.cursor_pointer())
             .flex()
             .items_center()
             .justify_center()
-            .w(px(width))
+            .px_2()
             .h(px(24.0))
             .flex_shrink_0()
             .rounded_sm()
             .border_1()
-            .border_color(rgb(if active { 0x76c6b2 } else { 0x454e4c }))
-            .bg(rgb(if active { 0x344841 } else { 0x292f2e }))
-            .text_color(rgb(if unavailable.is_some() {
-                0xb1bfba
+            .border_color(rgb(if active { SELECTED } else { CHROME }))
+            .bg(rgb(if active {
+                SELECTED
+            } else if unavailable.is_some() {
+                WARNING_BG
             } else {
-                0xe9efec
+                CONTENT
             }))
-            .hover(|style| style.bg(rgb(0x3b4c47)))
-            .focus(|style| style.border_color(rgb(0xffffff)))
+            .text_color(rgb(if unavailable.is_some() { WARNING } else { TEXT }))
+            .when(!active && unavailable.is_none(), |button| {
+                button.hover(|style| style.bg(rgb(HOVER)))
+            })
+            .when(active, |button| button.font_semibold())
+            .focus(|style| style.border_color(rgb(ACCENT)))
             .when_some(unavailable, |button, reason| {
                 let text = format!("Path tracing unavailable: {reason}");
                 button.tooltip(move |window, cx| {
@@ -210,19 +227,95 @@ impl Viewport {
                 })
             })
             .child(label)
-            .on_click(cx.listener(move |view, _, window, cx| {
-                view.viewport.select_mode(mode, &mut view.state, window, cx);
-            }))
+            .on_click(
+                cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
+                    // 键盘由按下事件处理，松开时合成的点击不再切换模式。
+                    match event {
+                        gpui::ClickEvent::Mouse(_) => {
+                            view.viewport.select_mode(mode, &mut view.state, window, cx);
+                        }
+                        gpui::ClickEvent::Keyboard(_) => cx.stop_propagation(),
+                    }
+                }),
+            )
             .on_key_down(
                 cx.listener(move |view, event: &gpui::KeyDownEvent, window, cx| {
                     if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                        // 模式按钮接收的按键不应继续触发抽屉入口。
+                        cx.stop_propagation();
                         view.viewport.select_mode(mode, &mut view.state, window, cx);
                     }
                 }),
             )
     }
 
-    pub fn render(&self, state: &SceneState, cx: &mut Context<Bee>) -> impl IntoElement {
+    pub(crate) fn status(&self) -> (&'static str, u32) {
+        if self.backend.is_none() || self.error.is_some() {
+            ("Viewport unavailable", ERROR)
+        } else if self.flow.preview_reason().is_some() {
+            ("Raster preview", WARNING)
+        } else if self.mode == RenderMode::Path {
+            ("Accumulating", ACCENT)
+        } else {
+            ("Raster ready", ACCENT)
+        }
+    }
+
+    pub(crate) fn toolbar(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Bee>,
+    ) -> impl IntoElement {
+        let path_focus = self
+            .path_focus
+            .get_or_insert_with(|| cx.focus_handle().tab_index(1).tab_stop(true))
+            .clone();
+        let unavailable = Self::path_unavailable(self.backend.as_deref());
+        div()
+            .id("viewport-toolbar")
+            .debug_selector(|| "viewport-toolbar".into())
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_1p5()
+            .h(px(30.0))
+            .flex_grow()
+            .min_w_0()
+            .overflow_x_scroll()
+            .whitespace_nowrap()
+            .text_size(px(12.0))
+            .tab_group()
+            .child(self.mode_button(RenderMode::Raster, None, None, cx))
+            .child(self.mode_button(
+                RenderMode::Path,
+                unavailable.as_deref(),
+                Some(&path_focus),
+                cx,
+            ))
+            .when(self.mode == RenderMode::Path, |toolbar| {
+                toolbar.child(
+                    div()
+                        .id("viewport-samples")
+                        .debug_selector(|| "viewport-samples".into())
+                        .flex_shrink_0()
+                        .min_w(px(92.0))
+                        .rounded_sm()
+                        .bg(rgb(CONTENT))
+                        .px_2()
+                        .text_color(rgb(MUTED))
+                        .child(format!("Samples: {}", self.samples)),
+                )
+            })
+            .child(div().flex_1())
+            .child(div().text_color(rgb(MUTED)).child("Perspective"))
+    }
+
+    pub fn render(
+        &mut self,
+        state: &SceneState,
+        window: &mut Window,
+        cx: &mut Context<Bee>,
+    ) -> impl IntoElement {
         let extent = self.extent;
         let versions = state.versions();
         let requested_versions = self.versions;
@@ -231,47 +324,42 @@ impl Viewport {
         let painted = self.painted.clone();
         let resize_view = cx.weak_entity();
         let error_view = resize_view.clone();
+        let toolbar = (!self.docked).then(|| self.toolbar(window, cx));
+        let unavailable = Self::path_unavailable(self.backend.as_deref());
+        let show_path_reason = unavailable.is_some()
+            && self
+                .path_focus
+                .as_ref()
+                .is_some_and(|focus| focus.is_focused(window));
+        let drawn_extent = extent.filter(|_| image.is_some());
+        let notice = unavailable
+            .as_deref()
+            .filter(|_| show_path_reason)
+            .map(|reason| {
+                let prefix = if self.flow.preview_reason().is_some() {
+                    "Raster preview | "
+                } else {
+                    ""
+                };
+                (
+                    DiagnosticLevel::Warning,
+                    format!("{prefix}Path tracing unavailable: {reason}"),
+                )
+            })
+            .or_else(|| self.notice());
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .child(
+            .children(toolbar.map(|toolbar| {
                 div()
-                    .id("viewport-toolbar")
-                    .debug_selector(|| "viewport-toolbar".into())
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .px_1p5()
-                    .h(px(30.0))
-                    .flex_shrink_0()
-                    .overflow_x_scroll()
-                    .whitespace_nowrap()
+                    .bg(rgb(CHROME))
                     .border_b_1()
-                    .border_color(rgb(0x454e4c))
-                    .text_size(px(12.0))
-                    .tab_group()
-                    .child(self.mode_button(RenderMode::Raster, None, cx))
-                    .child(self.mode_button(
-                        RenderMode::Path,
-                        Self::path_unavailable(self.backend.as_deref()),
-                        cx,
-                    ))
-                    .when(self.mode == RenderMode::Path, |toolbar| {
-                        toolbar.child(
-                            div()
-                                .id("viewport-samples")
-                                .debug_selector(|| "viewport-samples".into())
-                                .w(px(120.0))
-                                .flex_shrink_0()
-                                .pl_1()
-                                .text_color(rgb(0xb1bfba))
-                                .child(format!("{} samples", self.samples)),
-                        )
-                    }),
-            )
+                    .border_color(rgb(BORDER))
+                    .child(toolbar)
+            }))
             .child(
                 div()
                     .id("scene-canvas")
@@ -281,7 +369,7 @@ impl Viewport {
                     .min_h_0()
                     .relative()
                     .overflow_hidden()
-                    .bg(rgb(0x111417))
+                    .bg(rgb(CONTENT))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|view, event: &gpui::MouseDownEvent, _, _| {
@@ -407,11 +495,17 @@ impl Viewport {
                                     }
                                 }
                                 let mut painted = painted.borrow_mut();
-                                if painted.as_ref().map(|old| old.id) != next_painted.as_ref().map(|new| new.id) {
-                                    if let Some(old) = std::mem::replace(&mut *painted, next_painted) {
+                                if painted.as_ref().map(|old| old.id)
+                                    != next_painted.as_ref().map(|new| new.id)
+                                {
+                                    if let Some(old) =
+                                        std::mem::replace(&mut *painted, next_painted)
+                                    {
                                         window.defer(cx, move |window, _| {
                                             if let Err(error) = window.drop_image(old) {
-                                                eprintln!("Could not release GPUI image: {error:#}");
+                                                eprintln!(
+                                                    "Could not release GPUI image: {error:#}"
+                                                );
                                             }
                                         });
                                     }
@@ -420,27 +514,65 @@ impl Viewport {
                         )
                         .size_full(),
                     )
-                    .when_some(self.notice(), |canvas, notice| {
+                    .when_some(drawn_extent, |canvas, (width, height)| {
+                        canvas.child(
+                            div()
+                                .absolute()
+                                .left_3()
+                                .bottom_3()
+                                .right_3()
+                                .flex()
+                                .justify_between()
+                                .gap_2()
+                                .text_size(px(11.0))
+                                .text_color(rgb(TEXT))
+                                .child(
+                                    div()
+                                        .rounded_sm()
+                                        .bg(gpui::rgba(0x191919d9))
+                                        .px_1p5()
+                                        .child("Drag to orbit · Scroll to zoom"),
+                                )
+                                .child(
+                                    div()
+                                        .rounded_sm()
+                                        .bg(gpui::rgba(0x191919d9))
+                                        .px_1p5()
+                                        .child(format!("{width} × {height}")),
+                                ),
+                        )
+                    })
+                    .when_some(notice, |canvas, (level, notice)| {
                         let tooltip = notice.clone();
+                        let warning = level == DiagnosticLevel::Warning;
                         canvas.child(
                             div().absolute().left_2().right_2().top_2().flex().child(
                                 div()
                                     .id("viewport-notice")
                                     .debug_selector(|| "viewport-notice".into())
                                     .min_w_0()
+                                    .max_h(px(96.0))
+                                    .overflow_y_scroll()
                                     .rounded_sm()
-                                    .bg(rgb(0x34272a))
+                                    .bg(rgb(if warning { WARNING_BG } else { ERROR_BG }))
                                     .px_2()
                                     .py_1()
-                                    .text_ellipsis()
                                     .text_size(px(12.0))
-                                    .text_color(rgb(0xffa8a8))
+                                    .text_color(rgb(if warning { WARNING } else { ERROR }))
                                     .tooltip(move |window, cx| {
                                         Tooltip::new(tooltip.clone())
                                             .max_w(px(400.0))
                                             .build(window, cx)
                                     })
-                                    .child(notice),
+                                    .child(
+                                        div()
+                                            .when(show_path_reason, |text| {
+                                                text.debug_selector(|| {
+                                                    "viewport-path-reason".into()
+                                                })
+                                            })
+                                            .child(notice),
+                                    ),
                             ),
                         )
                     }),
@@ -810,12 +942,16 @@ mod tests {
     #[test]
     fn runtime_errors_reach_console_without_removing_local_errors_or_active_flow() {
         let mut app = gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_component::init(cx);
+            crate::workbench::init_theme(cx);
+        });
         let (view, cx) = app.add_window_view(|_, _| Bee::failure("test device".into()));
         view.update_in(cx, |view, window, cx| {
             let active = view.viewport.flow.active().clone();
             view.viewport
                 .fail("Vulkan image readback failed: simulated".into(), window);
-            assert!(view.viewport.notice().unwrap().contains("See Console"));
+            assert!(view.viewport.notice().unwrap().1.contains("See Console"));
             view.viewport
                 .flow
                 .select_source(Module::PathTracing)
@@ -872,6 +1008,10 @@ mod tests {
         second.scene = SceneDocument::blank().scene;
 
         let mut app = gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_component::init(cx);
+            crate::workbench::init_theme(cx);
+        });
         let (view, cx) = app.add_window_view(|_, _| Bee::failure("test device".into()));
         view.update_in(cx, |view, window, cx| {
             let request = |view: &Bee| Request {
@@ -1155,7 +1295,7 @@ mod tests {
             cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
             bee.update_in(cx, |bee, window, _| bee.viewport.request_close(window));
             cx.run_until_parked();
-            cx.quit();
+            app.quit();
         }
     }
 
@@ -1323,7 +1463,7 @@ mod tests {
                 assert!(backend.upgrade().is_none());
                 drop(root);
                 drop(bee);
-                cx.quit();
+                app.quit();
             }
         }
     }
@@ -1381,7 +1521,7 @@ mod tests {
                 .flow
                 .apply(Some("simulated missing ray tracing".into()))
                 .is_err());
-            let notice = bee.viewport.notice().unwrap();
+            let (_, notice) = bee.viewport.notice().unwrap();
             assert!(notice.contains("simulated missing ray tracing"));
             cx.notify();
         });
@@ -1520,12 +1660,16 @@ mod tests {
         });
         drop(root);
         drop(bee);
-        cx.quit();
+        app.quit();
     }
 
     #[test]
     fn viewport_mouse_input_changes_camera() {
         let mut app = gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_component::init(cx);
+            crate::workbench::init_theme(cx);
+        });
         let (view, cx) = app.add_window_view(|_, _| Bee::failure("test device".into()));
         cx.draw(
             point(px(0.0), px(0.0)),
@@ -1617,13 +1761,14 @@ mod tests {
         }
 
         let mut app = gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_component::init(cx);
+            crate::workbench::init_theme(cx);
+        });
         let (view, cx) = app.add_window_view(|_, _| Bee::new());
-        cx.simulate_resize(size(px(1100.0), px(1400.0)));
-        cx.draw(
-            point(px(0.0), px(0.0)),
-            size(px(1100.0), px(1400.0)),
-            |_, _| view.clone(),
-        );
+        let dimensions = size(px(1100.0), px(1400.0));
+        cx.simulate_resize(dimensions);
+        cx.draw(point(px(0.0), px(0.0)), dimensions, |_, _| view.clone());
         cx.run_until_parked();
         let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
             let bounds = cx.debug_bounds(selector).expect(selector);
@@ -1646,10 +1791,32 @@ mod tests {
         click(cx, "flow-exposure-up-2");
         click(cx, "flow-exposure-up-2");
         click(cx, "flow-apply");
-        cx.update(|_, cx| {
+        let (raster_flow, raster_frame) = cx.update(|_, cx| {
             let viewport = &view.read(cx).viewport;
-            let brighter = viewport.image.as_ref().unwrap().as_bytes(0).unwrap();
+            let image = viewport.image.as_ref().unwrap();
+            let brighter = image.as_bytes(0).unwrap();
             assert!(brighter.iter().zip(&original).any(|(new, old)| *new > *old));
+            (viewport.flow.active().clone(), image.id)
+        });
+
+        // 缺少色调映射输入时只报告草稿错误，视口继续显示上一帧。
+        click(cx, "flow-disconnect-2");
+        click(cx, "flow-apply");
+        assert!(cx.debug_bounds("flow-error").is_some());
+        view.update_in(cx, |view, _, _| {
+            let viewport = &view.viewport;
+            let error = viewport.flow.error().expect("missing tone mapping input");
+            assert!(error.contains("required input"), "{error}");
+            assert_eq!(viewport.flow.active(), &raster_flow);
+            assert_ne!(viewport.flow.draft(), &raster_flow);
+            assert_eq!(viewport.image.as_ref().unwrap().id, raster_frame);
+            assert_eq!(PAINTED_IMAGES.get().1.unwrap().1, raster_frame);
+            view.console.drain();
+            assert!(view.console.visible().any(|message| {
+                message.level == DiagnosticLevel::Error
+                    && message.source == "Render Flow"
+                    && message.message == error
+            }));
         });
 
         // 重连后应执行实际路径追踪，而不是只改变界面标记。
@@ -1661,18 +1828,17 @@ mod tests {
             assert_eq!(view.viewport.mode, RenderMode::Path);
             assert_eq!(view.viewport.samples, 1);
             assert!(view.viewport.error.is_none(), "{:?}", view.viewport.error);
+            assert!(view.viewport.flow.error().is_none());
+            assert_eq!(view.viewport.flow.active(), view.viewport.flow.draft());
+            let image = view.viewport.image.as_ref().unwrap();
+            assert_ne!(image.id, raster_frame);
+            assert_eq!(PAINTED_IMAGES.get().1.unwrap().1, image.id);
             (
                 view.viewport.backend.as_ref().unwrap().clone(),
                 view.state.snapshot(),
                 view.viewport.extent.unwrap(),
                 view.viewport.flow.active().clone(),
-                view.viewport
-                    .image
-                    .as_ref()
-                    .unwrap()
-                    .as_bytes(0)
-                    .unwrap()
-                    .to_vec(),
+                image.as_bytes(0).unwrap().to_vec(),
             )
         });
         let mut fresh = bee_renderer::PathRenderer::new(&backend).unwrap();
@@ -1708,7 +1874,7 @@ mod tests {
             assert_eq!(viewport.mode, RenderMode::Path);
             assert_eq!(viewport.flow.active(), &graph);
             let error = viewport.flow.error().expect("invalid flow error");
-            assert!(viewport.notice().unwrap().contains(error));
+            assert!(viewport.notice().unwrap().1.contains(error));
             view.console.drain();
             assert!(view.console.visible().any(|message| {
                 message.level == DiagnosticLevel::Error
@@ -1743,7 +1909,7 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.cx.update(|cx| cx.windows().is_empty()));
         drop(view);
-        cx.quit();
+        app.quit();
     }
 
     #[test]
@@ -1773,6 +1939,10 @@ mod tests {
             return;
         }
         let mut app = gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_component::init(cx);
+            crate::workbench::init_theme(cx);
+        });
         let (view, cx) = app.add_window_view(|_, _| Bee::new());
         let dimensions = size(px(800.0), px(300.0));
         cx.simulate_resize(dimensions);
@@ -1936,7 +2106,7 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.cx.update(|cx| cx.windows().is_empty()));
         drop(view);
-        cx.quit();
+        app.quit();
     }
 
     #[test]
@@ -1949,6 +2119,7 @@ mod tests {
         app.update(|cx| {
             gpui_component::init(cx);
             crate::workbench::init_theme(cx);
+            cx.bind_keys([gpui::KeyBinding::new("tab", crate::FocusNext, None)]);
         });
         let mut bee = None;
         let (root, cx) = app.add_window_view(|window, cx| {
@@ -1975,9 +2146,11 @@ mod tests {
             let bee = bee.read(cx);
             let viewport = &bee.viewport;
             assert_eq!(viewport.mode, RenderMode::Raster);
+            let (level, notice) = viewport.notice().unwrap();
+            assert_eq!(level, DiagnosticLevel::Warning);
             assert_eq!(
-                viewport.notice().as_deref(),
-                Some("Raster preview | Path tracing unavailable: simulated missing ray tracing")
+                notice,
+                "Raster preview | Path tracing unavailable: simulated missing ray tracing"
             );
             (
                 viewport.flow.active().clone(),
@@ -1987,8 +2160,17 @@ mod tests {
         });
         let canvas = cx.debug_bounds("scene-canvas").unwrap();
         assert!(cx.debug_bounds("viewport-notice").is_some());
-        let path_button = cx.debug_bounds("path-mode").unwrap().center();
-        cx.simulate_click(path_button, Modifiers::none());
+        let raster_button = cx.debug_bounds("raster-mode").unwrap().center();
+        cx.simulate_mouse_down(raster_button, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(canvas.center(), MouseButton::Left, Modifiers::none());
+        cx.draw(point(px(0.0), px(0.0)), dimensions, |_, _| root.clone());
+        cx.simulate_keystrokes("tab");
+        cx.draw(point(px(0.0), px(0.0)), dimensions, |_, _| root.clone());
+        assert!(cx.debug_bounds("viewport-path-reason").is_some());
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
         cx.draw(point(px(0.0), px(0.0)), dimensions, |_, _| root.clone());
         cx.run_until_parked();
         cx.update(|_, cx| {
@@ -2002,6 +2184,7 @@ mod tests {
             assert!(viewport
                 .notice()
                 .unwrap()
+                .1
                 .contains("Path tracing unavailable: simulated missing ray tracing"));
         });
         assert_eq!(cx.debug_bounds("scene-canvas").unwrap(), canvas);
@@ -2036,11 +2219,17 @@ mod tests {
                     .count(),
                 1
             );
-            assert!(bee.console.visible().any(|message| {
-                message.level == DiagnosticLevel::Error
-                    && message.source == "Render Flow"
-                    && message.message.contains("simulated missing ray tracing")
-            }));
+            assert_eq!(
+                bee.console
+                    .visible()
+                    .filter(|message| {
+                        message.level == DiagnosticLevel::Error
+                            && message.source == "Render Flow"
+                            && message.message.contains("simulated missing ray tracing")
+                    })
+                    .count(),
+                1
+            );
         });
     }
 
@@ -2071,6 +2260,10 @@ mod tests {
             return;
         }
         let mut app = gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_component::init(cx);
+            crate::workbench::init_theme(cx);
+        });
         let (view, cx) = app.add_window_view(|_, _| Bee::new());
         cx.simulate_resize(size(px(700.0), px(500.0)));
         cx.draw(
@@ -2181,6 +2374,10 @@ mod tests {
 
         // 渲染初始图像，验证尺寸和场景内容。
         let mut app = gpui::TestAppContext::single();
+        app.update(|cx| {
+            gpui_component::init(cx);
+            crate::workbench::init_theme(cx);
+        });
         let cx = app.add_empty_window();
         let view = cx.update(|_, cx| cx.new(|_| Bee::new()));
         cx.update(|_, cx| {
@@ -2472,7 +2669,7 @@ mod tests {
             assert!(viewport.image.is_none());
             let error = viewport.error.as_ref().unwrap();
             assert!(error.contains("readback failed"));
-            let notice = viewport.notice().unwrap();
+            let (_, notice) = viewport.notice().unwrap();
             assert!(notice.contains(error) && notice.contains("See Console"));
             view.console.drain();
             assert!(view.console.visible().any(|message| {
