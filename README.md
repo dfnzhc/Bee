@@ -6,7 +6,7 @@ Bee 是一个 Windows 三维渲染原型，使用 GPUI 显示界面，由项目�
 
 - 64 位 Windows，以及支持 Vulkan 图形队列的显卡和驱动。
 - Rust 的 `x86_64-pc-windows-msvc` 工具链及 MSVC C++ 构建工具；本次验证使用 Rust 1.100.0。
-- Vulkan SDK **1.4.321.1**。构建脚本通过 `VULKAN_SDK` 查找该版本的 `Bin/glslc.exe`，并检查编译器版本。
+- Vulkan SDK。构建脚本使用 `VULKAN_SDK` 指向的 SDK 中的 `Bin/glslc.exe`，不限定编译器版本；本次验证使用 SDK 1.4.363.1。
 - 路径追踪要求 Vulkan 1.1 或更新版本、图形队列的计算能力、加速结构、光追流水线和缓冲区设备地址等能力。应用会检查扩展、特性及属性；缺失时仍可使用光栅化，并在设备信息中给出原因。
 - 开发期验证需要 Vulkan SDK 中的 `VK_LAYER_KHRONOS_validation`。Debug 构建会尝试启用它；界面和终端会报告实际状态。
 
@@ -15,7 +15,7 @@ Bee 是一个 Windows 三维渲染原型，使用 GPUI 显示界面，由项目�
 在仓库根目录的 PowerShell 中，将 SDK 路径替换为本机安装路径：
 
 ```powershell
-$env:VULKAN_SDK = 'C:\VulkanSDK\1.4.321.1'
+$env:VULKAN_SDK = 'C:\VulkanSDK\1.4.363.1'
 cargo build -p bee
 .\target\debug\bee.exe
 ```
