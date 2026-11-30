@@ -2,6 +2,7 @@
 members = [
     "crates/bee",
     "crates/bee-rhi",
+    "crates/bee-rhi-vulkan",
     "crates/bee-shader",
     "crates/renderer",
     "crates/scene",
