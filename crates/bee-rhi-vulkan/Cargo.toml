@@ -10,3 +10,6 @@ bee-rhi = { path = "../bee-rhi" }
 bee-shader = { path = "../bee-shader" }
 gpu-allocator = { version = "0.28", default-features = false, features = ["vulkan", "std"] }
 slotmap = "1"
+
+[dev-dependencies]
+winit = "0.30"
