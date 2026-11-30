@@ -557,6 +557,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bee-rhi"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.13.2",
+ "raw-window-handle",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "bee-scene"
 version = "0.1.0"
 dependencies = [

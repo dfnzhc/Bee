@@ -1,3 +1,9 @@
 [workspace]
-members = ["crates/bee", "crates/renderer", "crates/scene", "crates/vulkan"]
+members = [
+    "crates/bee",
+    "crates/bee-rhi",
+    "crates/renderer",
+    "crates/scene",
+    "crates/vulkan",
+]
 resolver = "2"
