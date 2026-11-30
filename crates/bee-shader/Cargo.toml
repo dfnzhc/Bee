@@ -1,0 +1,11 @@
+[package]
+name = "bee-shader"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+bee-rhi = { path = "../bee-rhi" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
