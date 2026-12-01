@@ -362,7 +362,14 @@ impl VulkanDevice {
                     .flat_map(|value| value.to_le_bytes()),
             );
             bytes.extend((entry.custom_index | (u32::from(entry.mask) << 24)).to_le_bytes());
-            bytes.extend(entry.hit_group_offset.to_le_bytes());
+            let mut flags = vk::GeometryInstanceFlagsKHR::empty();
+            if !entry.cull_back_faces {
+                flags |= vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE;
+            }
+            if entry.front_face == FrontFace::Clockwise {
+                flags |= vk::GeometryInstanceFlagsKHR::TRIANGLE_FLIP_FACING;
+            }
+            bytes.extend((entry.hit_group_offset | (flags.as_raw() << 24)).to_le_bytes());
             bytes.extend(address.to_le_bytes());
         }
         Ok(bytes)
@@ -909,6 +916,8 @@ mod tests {
                 custom_index: 0,
                 mask: 255,
                 hit_group_offset: 0,
+                front_face: FrontFace::default(),
+                cull_back_faces: true,
             }])
             .unwrap();
         let tlas_desc = TlasDesc {

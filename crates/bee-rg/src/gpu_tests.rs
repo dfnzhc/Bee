@@ -72,6 +72,8 @@ impl Pipelines {
                         alpha_blend: false,
                     }],
                     depth: None,
+                    cull_mode: CullMode::default(),
+                    front_face: FrontFace::default(),
                 }))
                 .unwrap()
         };

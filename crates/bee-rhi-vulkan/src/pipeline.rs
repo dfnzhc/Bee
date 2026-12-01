@@ -200,7 +200,17 @@ impl VulkanDevice {
         let viewport = vk::PipelineViewportStateCreateInfo::default()
             .viewport_count(1)
             .scissor_count(1);
-        let raster = vk::PipelineRasterizationStateCreateInfo::default().line_width(1.0);
+        let raster = vk::PipelineRasterizationStateCreateInfo::default()
+            .cull_mode(match desc.cull_mode {
+                CullMode::None => vk::CullModeFlags::NONE,
+                CullMode::Front => vk::CullModeFlags::FRONT,
+                CullMode::Back => vk::CullModeFlags::BACK,
+            })
+            .front_face(match desc.front_face {
+                FrontFace::CounterClockwise => vk::FrontFace::COUNTER_CLOCKWISE,
+                FrontFace::Clockwise => vk::FrontFace::CLOCKWISE,
+            })
+            .line_width(1.0);
         let multisample = vk::PipelineMultisampleStateCreateInfo::default()
             .rasterization_samples(vk::SampleCountFlags::TYPE_1);
         let dynamic = vk::PipelineDynamicStateCreateInfo::default()

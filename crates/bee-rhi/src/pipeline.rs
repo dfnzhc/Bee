@@ -62,6 +62,21 @@ pub struct ColorTarget {
     pub alpha_blend: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum CullMode {
+    #[default]
+    None,
+    Front,
+    Back,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
+pub enum FrontFace {
+    #[default]
+    CounterClockwise,
+    Clockwise,
+}
+
 /// 顶点由着色器按索引读取，无需顶点属性布局。
 #[derive(Clone, Copy, Debug)]
 pub struct GraphicsPipelineDesc<'a> {
@@ -69,6 +84,9 @@ pub struct GraphicsPipelineDesc<'a> {
     pub fragment: ShaderCode<'a>,
     pub colors: &'a [ColorTarget],
     pub depth: Option<DepthState>,
+    pub cull_mode: CullMode,
+    /// 光栅化空间中的正面绕序。
+    pub front_face: FrontFace,
 }
 
 #[derive(Clone, Copy, Debug)]

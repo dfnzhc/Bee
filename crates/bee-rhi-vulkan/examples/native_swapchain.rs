@@ -51,6 +51,8 @@ fn create_pipeline(
                 alpha_blend: false,
             }],
             depth: None,
+            cull_mode: Default::default(),
+            front_face: Default::default(),
         }))
     }
 }

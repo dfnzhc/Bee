@@ -95,6 +95,10 @@ pub struct AccelerationInstance {
     pub custom_index: u32,
     pub mask: u8,
     pub hit_group_offset: u32,
+    /// 网格局部空间的正面绕序，不随实例镜像变换改变。
+    pub front_face: FrontFace,
+    /// 允许射线请求对该实例剔除背面。
+    pub cull_back_faces: bool,
 }
 
 #[derive(Clone, Copy, Debug)]

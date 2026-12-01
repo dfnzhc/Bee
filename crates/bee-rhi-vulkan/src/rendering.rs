@@ -567,6 +567,8 @@ mod tests {
                     alpha_blend: true,
                 }],
                 depth: None,
+                cull_mode: CullMode::default(),
+                front_face: FrontFace::default(),
             }))
         }
         .unwrap();
