@@ -1,11 +1,11 @@
-use crate::graph::Physical;
+pub use crate::graph::Physical;
 use bee_rhi::*;
 use std::{collections::HashMap, ops::Range, rc::Rc, time::Duration};
 
-pub(crate) type TimelinePoint = (TimelineId, u64, PipelineStage);
+pub type TimelinePoint = (TimelineId, u64, PipelineStage);
 
 #[derive(Debug)]
-pub(crate) enum Event {
+pub enum Event {
     Heap(HeapId, HeapDesc),
     DropHeap(HeapId),
     Allocate(Physical),
@@ -27,7 +27,7 @@ pub(crate) enum Event {
     },
 }
 
-pub(crate) struct MockDevice {
+pub struct MockDevice {
     pub caps: DeviceCapabilities,
     pub events: Vec<Event>,
     pub buffer_req: Option<MemoryRequirements>,
@@ -309,7 +309,7 @@ impl Device for MockDevice {
     }
 }
 
-pub(crate) struct MockEncoder<'a> {
+pub struct MockEncoder<'a> {
     device: &'a mut MockDevice,
     queue: QueueType,
     slot: u32,
@@ -436,7 +436,7 @@ impl CommandEncoder for MockEncoder<'_> {
     }
 }
 
-pub(crate) struct MockSwapchain {
+pub struct MockSwapchain {
     extent: [u32; 2],
     texture: Option<TextureId>,
     serial: u64,

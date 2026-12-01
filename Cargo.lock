@@ -588,6 +588,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "bee-renderer"
+version = "0.1.0"
+dependencies = [
+ "bee-rg",
+ "bee-rhi",
+ "bee-rhi-vulkan",
+ "bee-scene",
+ "bee-shader",
+ "serde",
+ "thiserror 2.0.21",
+ "winit",
+]
+
+[[package]]
 name = "bee-renderer-legacy"
 version = "0.1.0"
 dependencies = [

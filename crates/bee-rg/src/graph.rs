@@ -88,7 +88,7 @@ impl ResourceDesc {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) enum Physical {
+pub enum Physical {
     Texture(TextureId),
     Buffer(BufferId),
 }

@@ -8,8 +8,8 @@ mod record;
 mod sync;
 mod transient;
 
-#[cfg(test)]
-mod mock;
+#[cfg(any(test, feature = "test-support"))]
+pub mod mock;
 
 pub use access::{BufferAccess, TextureAccess};
 pub use compile::{CompiledPlan, GraphCompiler};

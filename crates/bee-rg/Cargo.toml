@@ -3,6 +3,9 @@ name = "bee-rg"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+test-support = []
+
 [dependencies]
 bee-rhi = { path = "../bee-rhi" }
 bitflags = "2"

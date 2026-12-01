@@ -1,0 +1,17 @@
+[package]
+name = "bee-renderer"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+bee-rg = { path = "../bee-rg" }
+bee-rhi = { path = "../bee-rhi" }
+bee-scene = { path = "../bee-scene" }
+bee-shader = { path = "../bee-shader" }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+[dev-dependencies]
+bee-rg = { path = "../bee-rg", features = ["test-support"] }
+bee-rhi-vulkan = { path = "../bee-rhi-vulkan" }
+winit = "0.30"
