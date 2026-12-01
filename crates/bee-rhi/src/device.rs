@@ -220,6 +220,11 @@ pub trait Device: Sized {
     fn collect_garbage(&mut self) -> Result<()>;
     fn wait_idle(&mut self) -> Result<()>;
 
+    /// 在开始新一帧前等待该帧槽先前提交的工作。后端默认等待整个设备。
+    fn wait_frame_slot(&mut self, _frame_slot: u32) -> Result<()> {
+        self.wait_idle()
+    }
+
     /// 返回 `None` 表示设备不支持时间戳查询。
     fn create_timestamp_pool(&mut self, count: u32) -> Result<Option<QueryPoolId>>;
     fn timestamp_duration(
@@ -233,7 +238,8 @@ pub trait Device: Sized {
 
     /// # Safety
     /// 调用方须提供有效的资源状态、队列所有权和跨提交同步，并确保着色器仅访问
-    /// 有效的资源和范围。加速结构引用的底层结构须存活到最后一次 GPU 使用结束。
+    /// 有效的资源和范围。复用帧槽资源前须通过 [`Self::wait_frame_slot`] 或 Timeline
+    /// 确认先前工作完成。加速结构引用的底层结构须存活到最后一次 GPU 使用结束。
     unsafe fn begin_commands(
         &mut self,
         queue: QueueType,

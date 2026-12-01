@@ -2,11 +2,37 @@ use crate::{resources::check_range, vk_error, vk_types::*, VulkanDevice};
 use ash::vk;
 use bee_rhi::*;
 
-struct Slot {
+struct CommandSubslot {
     pool: vk::CommandPool,
     command: vk::CommandBuffer,
     value: u64,
     staging: Vec<BufferId>,
+}
+
+impl CommandSubslot {
+    fn new(device: &ash::Device, family: u32) -> Result<Self> {
+        let info = vk::CommandPoolCreateInfo::default()
+            .queue_family_index(family)
+            .flags(vk::CommandPoolCreateFlags::TRANSIENT);
+        let pool = unsafe { device.create_command_pool(&info, None) }
+            .map_err(|error| vk_error("vkCreateCommandPool", error))?;
+        let info = vk::CommandBufferAllocateInfo::default()
+            .command_pool(pool)
+            .level(vk::CommandBufferLevel::PRIMARY)
+            .command_buffer_count(1);
+        match unsafe { device.allocate_command_buffers(&info) } {
+            Ok(commands) => Ok(Self {
+                pool,
+                command: commands[0],
+                value: 0,
+                staging: Vec::new(),
+            }),
+            Err(error) => {
+                unsafe { device.destroy_command_pool(pool, None) };
+                Err(vk_error("vkAllocateCommandBuffers", error))
+            }
+        }
+    }
 }
 
 pub(crate) struct Queue {
@@ -14,7 +40,7 @@ pub(crate) struct Queue {
     pub raw: vk::Queue,
     pub timeline: vk::Semaphore,
     pub value: u64,
-    slots: Vec<Slot>,
+    slots: Vec<Vec<CommandSubslot>>,
 }
 
 pub(crate) struct CommandSlots {
@@ -35,29 +61,8 @@ impl CommandSlots {
                 raw: unsafe { device.get_device_queue(family, 0) },
                 timeline,
                 value: 0,
-                slots: Vec::new(),
+                slots: (0..slots).map(|_| Vec::new()).collect(),
             });
-            let queue = result.queues.last_mut().unwrap();
-            for _ in 0..slots {
-                let info = vk::CommandPoolCreateInfo::default()
-                    .queue_family_index(family)
-                    .flags(vk::CommandPoolCreateFlags::TRANSIENT);
-                let pool = unsafe { device.create_command_pool(&info, None) }
-                    .map_err(|error| vk_error("vkCreateCommandPool", error))?;
-                queue.slots.push(Slot {
-                    pool,
-                    command: vk::CommandBuffer::null(),
-                    value: 0,
-                    staging: Vec::new(),
-                });
-                let info = vk::CommandBufferAllocateInfo::default()
-                    .command_pool(pool)
-                    .level(vk::CommandBufferLevel::PRIMARY)
-                    .command_buffer_count(1);
-                let command = unsafe { device.allocate_command_buffers(&info) }
-                    .map_err(|error| vk_error("vkAllocateCommandBuffers", error))?[0];
-                queue.slots.last_mut().unwrap().command = command;
-            }
         }
         Ok(result)
     }
@@ -71,7 +76,7 @@ impl Drop for CommandSlots {
     fn drop(&mut self) {
         unsafe {
             for queue in &self.queues {
-                for slot in &queue.slots {
+                for slot in queue.slots.iter().flatten() {
                     self.device.destroy_command_pool(slot.pool, None);
                 }
                 self.device.destroy_semaphore(queue.timeline, None);
@@ -119,6 +124,7 @@ pub struct VulkanEncoder<'a> {
     pub(crate) queue: QueueType,
     queue_index: usize,
     pub(crate) slot_index: usize,
+    subslot_index: usize,
     staging: Vec<BufferId>,
     pub(crate) rendering: bool,
     pub(crate) pipeline: Option<PipelineId>,
@@ -128,6 +134,28 @@ pub struct VulkanEncoder<'a> {
 }
 
 impl VulkanDevice {
+    pub fn wait_frame_slot(&mut self, frame_slot: u32) -> Result<()> {
+        let commands = self.commands.as_ref().unwrap();
+        if frame_slot as usize >= commands.frame_slots() {
+            return Err(Error::Invalid(format!(
+                "invalid command frame slot {frame_slot}"
+            )));
+        }
+        // 每个物理队列只需等待该帧槽最后一次提交。
+        for queue in &commands.queues {
+            let subslots = &queue.slots[frame_slot as usize];
+            if let Some(value) = subslots
+                .iter()
+                .map(|slot| slot.value)
+                .max()
+                .filter(|&v| v != 0)
+            {
+                wait(&self.raw, queue.timeline, value, u64::MAX)?;
+            }
+        }
+        self.collect_garbage()
+    }
+
     /// # Safety
     /// 调用方须遵循 RHI 状态与同步契约。
     pub unsafe fn begin_commands(
@@ -143,13 +171,21 @@ impl VulkanDevice {
             .position(|queue| queue.family == family)
             .unwrap();
         let state = &mut queues[queue_index];
-        let slot = state
+        let subslots = state
             .slots
             .get_mut(slot_index)
             .ok_or_else(|| Error::Invalid(format!("invalid command frame slot {frame_slot}")))?;
-        if slot.value != 0 {
-            wait(&self.raw, state.timeline, slot.value, u64::MAX)?;
-        }
+        let completed = unsafe { self.raw.get_semaphore_counter_value(state.timeline) }
+            .map_err(|error| vk_error("vkGetSemaphoreCounterValue", error))?;
+        // 帧内提交不等待先前批次，只重用已完成的命令池。
+        let subslot_index = match subslots.iter().position(|slot| slot.value <= completed) {
+            Some(index) => index,
+            None => {
+                subslots.push(CommandSubslot::new(&self.raw, family)?);
+                subslots.len() - 1
+            }
+        };
+        let slot = &mut subslots[subslot_index];
         unsafe {
             self.raw
                 .reset_command_pool(slot.pool, vk::CommandPoolResetFlags::empty())
@@ -175,6 +211,7 @@ impl VulkanDevice {
             queue,
             queue_index,
             slot_index,
+            subslot_index,
             staging: Vec::new(),
             rendering: false,
             pipeline: None,
@@ -322,7 +359,7 @@ impl VulkanEncoder<'_> {
         unsafe { device.queue_submit2(queue.raw, &[native], vk::Fence::null()) }
             .map_err(|error| vk_error("vkQueueSubmit2", error))?;
         queue.value = value;
-        let slot = &mut queue.slots[self.slot_index];
+        let slot = &mut queue.slots[self.slot_index][self.subslot_index];
         slot.value = value;
         slot.staging = std::mem::take(&mut self.staging);
         for &id in &self.sbt_uses {
@@ -758,5 +795,80 @@ impl StagingUploader<'_> {
             textures: &transitions,
             ..Default::default()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DeviceOptions, ValidationStatus};
+    use std::{sync::mpsc, thread, time::Duration};
+
+    #[test]
+    #[ignore = "requires Vulkan 1.3 with synchronization validation"]
+    fn pending_batches_grow_the_slot_once_and_reuse_its_command_pools() {
+        let mut device = VulkanDevice::new(DeviceOptions {
+            validation: true,
+            frame_slots: 1,
+            ..Default::default()
+        })
+        .unwrap();
+        let log = device.diagnostics();
+        assert_eq!(device.validation_status(), ValidationStatus::Enabled);
+        let queue = QueueType::Graphics;
+        let gate = device.create_timeline(0).unwrap();
+        let semaphore = device.retirement.timelines.get(gate).unwrap().raw;
+        let mut warm_pools = Vec::new();
+
+        for value in 1..=4 {
+            device.wait_frame_slot(0).unwrap();
+            let commands = unsafe { device.begin_commands(queue, 0) }.unwrap();
+            let queue_index = commands.queue_index;
+            commands
+                .submit(&SubmitInfo {
+                    wait_timelines: &[(gate, value, PipelineStage::ALL_COMMANDS)],
+                    ..Default::default()
+                })
+                .unwrap();
+
+            // 超时后仍解除门控，让回归测试能报错退出而不是挂死。
+            let (recorded, release) = mpsc::channel();
+            let raw = device.raw.clone();
+            let watchdog = thread::spawn(move || {
+                let recorded_while_pending = release.recv_timeout(Duration::from_secs(5)).is_ok();
+                unsafe {
+                    raw.signal_semaphore(
+                        &vk::SemaphoreSignalInfo::default()
+                            .semaphore(semaphore)
+                            .value(value),
+                    )
+                }
+                .unwrap();
+                recorded_while_pending
+            });
+            let second = unsafe { device.begin_commands(queue, 0) }
+                .and_then(|commands| commands.submit(&SubmitInfo::default()));
+            let _ = recorded.send(());
+            assert!(
+                watchdog.join().unwrap(),
+                "the second batch waited for the first"
+            );
+            second.unwrap();
+
+            let pools = device.commands.as_ref().unwrap().queues[queue_index].slots[0]
+                .iter()
+                .map(|slot| slot.pool)
+                .collect::<Vec<_>>();
+            assert_eq!(pools.len(), 2);
+            if value == 1 {
+                warm_pools = pools;
+            } else {
+                assert_eq!(pools, warm_pools);
+            }
+        }
+        device.wait_frame_slot(0).unwrap();
+        device.destroy_timeline(gate).unwrap();
+        drop(device);
+        assert_eq!(log.error_count(), 0, "{:?}", log.messages());
     }
 }

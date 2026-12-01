@@ -48,6 +48,7 @@ impl Device for VulkanDevice {
         fn destroy_timeline(self: &mut Self, timeline: TimelineId) -> Result<()>;
         fn collect_garbage(self: &mut Self) -> Result<()>;
         fn wait_idle(self: &mut Self) -> Result<()>;
+        fn wait_frame_slot(self: &mut Self, frame_slot: u32) -> Result<()>;
         fn create_timestamp_pool(self: &mut Self, count: u32) -> Result<Option<QueryPoolId>>;
         fn timestamp_duration(self: &Self, pool: QueryPoolId, queue: QueueType, start: u32, end: u32) -> Result<Option<Duration>>;
         fn destroy_query_pool(self: &mut Self, pool: QueryPoolId) -> Result<()>;
