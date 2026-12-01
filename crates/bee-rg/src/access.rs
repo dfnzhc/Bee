@@ -191,13 +191,13 @@ impl BufferAccess {
             ),
             Self::AccelerationInput => (
                 Stage::ACCELERATION_BUILD,
-                Access::ACCELERATION_READ,
+                Access::SHADER_READ,
                 UsageFlag::ACCELERATION_INPUT,
                 true,
             ),
             Self::AccelerationScratch => (
                 Stage::ACCELERATION_BUILD,
-                Access::STORAGE_READ | Access::STORAGE_WRITE,
+                Access::ACCELERATION_READ | Access::ACCELERATION_WRITE,
                 UsageFlag::ACCELERATION_SCRATCH,
                 false,
             ),
