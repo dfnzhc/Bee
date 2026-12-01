@@ -319,7 +319,7 @@ impl VulkanDevice {
         .map_err(|error| vk_error("vkGetSwapchainImagesKHR", error))?;
         for raw in images {
             let render_finished = binary(&self.raw)?;
-            let view = match self.default_view(raw, &desc) {
+            let view = match self.image_view(raw, &desc, TextureAspect::COLOR) {
                 Ok(view) => view,
                 Err(error) => {
                     unsafe { self.raw.destroy_semaphore(render_finished, None) };
@@ -329,6 +329,7 @@ impl VulkanDevice {
             let texture = self.resources_mut().textures.insert(Texture {
                 raw,
                 view,
+                sampled_view: None,
                 desc,
                 memory: None,
                 indices: [BindlessIndex::INVALID; 2],

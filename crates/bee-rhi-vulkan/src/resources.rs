@@ -59,6 +59,7 @@ pub(crate) struct Buffer {
 pub(crate) struct Texture {
     pub raw: vk::Image,
     pub view: vk::ImageView,
+    pub sampled_view: Option<vk::ImageView>,
     pub desc: TextureDesc,
     pub memory: Option<Memory>,
     pub indices: [BindlessIndex; 2],
@@ -108,7 +109,12 @@ impl Resources {
     }
 
     pub fn free_texture(&mut self, device: &ash::Device, texture: Texture) {
-        unsafe { device.destroy_image_view(texture.view, None) };
+        unsafe {
+            if let Some(view) = texture.sampled_view {
+                device.destroy_image_view(view, None);
+            }
+            device.destroy_image_view(texture.view, None);
+        }
         if let Some(memory) = texture.memory {
             unsafe { device.destroy_image(texture.raw, None) };
             self.free(memory);
@@ -570,36 +576,42 @@ impl VulkanDevice {
             }
         };
         let (block, offset) = memory.binding();
-        let view = unsafe { self.raw.bind_image_memory(raw, block, offset) }
-            .map_err(|error| vk_error("vkBindImageMemory", error))
-            .and_then(|()| self.default_view(raw, desc))
-            .and_then(|view| match self.bindless_mut().texture(view, desc.usage) {
-                Ok(indices) => Ok((view, indices)),
-                Err(error) => {
-                    unsafe { self.raw.destroy_image_view(view, None) };
-                    Err(error)
-                }
-            });
-        match view {
-            Ok((view, indices)) => Ok(self.resources_mut().textures.insert(Texture {
-                raw,
-                view,
-                desc: *desc,
-                memory: Some(memory),
-                indices,
-            })),
-            Err(error) => {
-                unsafe { self.raw.destroy_image(raw, None) };
-                self.resources_mut().free(memory);
-                Err(error)
+        let mut texture = Texture {
+            raw,
+            view: vk::ImageView::null(),
+            sampled_view: None,
+            desc: *desc,
+            memory: Some(memory),
+            indices: [BindlessIndex::INVALID; 2],
+        };
+        let result = (|| {
+            unsafe { self.raw.bind_image_memory(raw, block, offset) }
+                .map_err(|error| vk_error("vkBindImageMemory", error))?;
+            texture.view = self.image_view(raw, desc, format_aspects(desc.format))?;
+            // 深度模板附件需要两个 Aspect，采样描述符只能选择其中一个。
+            if desc.format == Format::D24UnormS8Uint && desc.usage.contains(TextureUsage::SAMPLED) {
+                texture.sampled_view = Some(self.image_view(raw, desc, TextureAspect::DEPTH)?);
             }
+            texture.indices = self.bindless_mut().texture(
+                texture.view,
+                texture.sampled_view.unwrap_or(texture.view),
+                desc.usage,
+            )?;
+            Ok(())
+        })();
+        if let Err(error) = result {
+            let device = self.raw.clone();
+            self.resources_mut().free_texture(&device, texture);
+            return Err(error);
         }
+        Ok(self.resources_mut().textures.insert(texture))
     }
 
-    pub(crate) fn default_view(
+    pub(crate) fn image_view(
         &self,
         image: vk::Image,
         desc: &TextureDesc,
+        aspects: TextureAspect,
     ) -> Result<vk::ImageView> {
         let info = vk::ImageViewCreateInfo::default()
             .image(image)
@@ -611,7 +623,7 @@ impl VulkanDevice {
             })
             .subresource_range(
                 vk::ImageSubresourceRange::default()
-                    .aspect_mask(aspect(format_aspects(desc.format)))
+                    .aspect_mask(aspect(aspects))
                     .level_count(desc.mips)
                     .layer_count(desc.layers),
             );

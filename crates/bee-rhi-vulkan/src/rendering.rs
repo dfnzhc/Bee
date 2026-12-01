@@ -373,6 +373,155 @@ mod tests {
 
     #[test]
     #[ignore = "requires slangc and Vulkan 1.3 with synchronization validation"]
+    fn samples_depth_stencil_attachment_through_bindless() {
+        let mut device = VulkanDevice::new(DeviceOptions {
+            validation: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let log = device.diagnostics();
+        assert_eq!(device.validation_status(), ValidationStatus::Enabled);
+        let source =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sample_depth.slang");
+        let shader = SlangCompiler::default()
+            .compile(&ShaderCompileRequest::new(
+                &source,
+                &[EntryPoint {
+                    name: "sampleDepth",
+                    stage: ShaderStage::Compute,
+                }],
+            ))
+            .unwrap();
+        let pipeline =
+            unsafe { device.create_pipeline(&PipelineDesc::Compute(shader[0].code())) }.unwrap();
+        let texture = device
+            .create_texture(&TextureDesc {
+                extent: [2, 2],
+                mips: 1,
+                layers: 1,
+                format: Format::D24UnormS8Uint,
+                usage: TextureUsage::DEPTH_STENCIL_ATTACHMENT | TextureUsage::SAMPLED,
+                location: MemoryLocation::GpuOnly,
+            })
+            .unwrap();
+        let readback = BufferSlice {
+            buffer: device
+                .create_buffer(&BufferDesc {
+                    size: 4,
+                    usage: BufferUsage::STORAGE,
+                    location: MemoryLocation::GpuToCpu,
+                })
+                .unwrap(),
+            offset: 0,
+            size: 4,
+        };
+        let sampler = device
+            .create_sampler(&SamplerDesc {
+                min: Filter::Nearest,
+                mag: Filter::Nearest,
+                mip: Filter::Nearest,
+                address: [AddressMode::ClampToEdge; 3],
+            })
+            .unwrap();
+        let constants: Vec<_> = [
+            device
+                .texture_index(texture, BindlessKind::SampledTexture)
+                .unwrap()
+                .0,
+            device.sampler_index(sampler).unwrap().0,
+            device.buffer_index(readback.buffer).unwrap().0,
+        ]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+        let depth_write = ResourceState::new(
+            PipelineStage::EARLY_DEPTH_STENCIL | PipelineStage::LATE_DEPTH_STENCIL,
+            Access::DEPTH_STENCIL_WRITE,
+        );
+        let attachment = TextureBarrier {
+            texture,
+            range: TextureRange {
+                aspects: TextureAspect::DEPTH | TextureAspect::STENCIL,
+                mips: 0..1,
+                layers: 0..1,
+            },
+            before: ResourceState::default(),
+            after: depth_write,
+            old_layout: TextureLayout::Undefined,
+            new_layout: TextureLayout::DepthStencilAttachment,
+            queue_transfer: None,
+        };
+        let mut commands = unsafe { device.begin_commands(QueueType::Graphics, 0) }.unwrap();
+        commands
+            .barriers(&BarrierBatch {
+                textures: std::slice::from_ref(&attachment),
+                ..Default::default()
+            })
+            .unwrap();
+        commands
+            .begin_rendering(&RenderingInfo {
+                area: Rect {
+                    origin: [0, 0],
+                    extent: [2, 2],
+                },
+                colors: &[],
+                depth_stencil: Some(DepthStencilAttachment {
+                    texture,
+                    depth: Some(AttachmentOps {
+                        load: LoadOp::Clear(0.375),
+                        store: StoreOp::Store,
+                    }),
+                    stencil: Some(AttachmentOps {
+                        load: LoadOp::Clear(19),
+                        store: StoreOp::Store,
+                    }),
+                    read_only: false,
+                }),
+            })
+            .unwrap();
+        commands.end_rendering().unwrap();
+        commands
+            .barriers(&BarrierBatch {
+                textures: &[TextureBarrier {
+                    before: depth_write,
+                    after: ResourceState::new(PipelineStage::COMPUTE_SHADER, Access::SAMPLED_READ),
+                    old_layout: TextureLayout::DepthStencilAttachment,
+                    new_layout: TextureLayout::ShaderReadOnly,
+                    ..attachment
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+        commands.bind_pipeline(pipeline).unwrap();
+        commands.push_constants(0, &constants).unwrap();
+        commands.dispatch([1, 1, 1]).unwrap();
+        commands
+            .barriers(&BarrierBatch {
+                buffers: &[BufferBarrier {
+                    buffer: readback,
+                    before: ResourceState::new(
+                        PipelineStage::COMPUTE_SHADER,
+                        Access::STORAGE_WRITE,
+                    ),
+                    after: ResourceState::new(PipelineStage::HOST, Access::HOST_READ),
+                    queue_transfer: None,
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+        commands.submit(&SubmitInfo::default()).unwrap();
+        device.wait_idle().unwrap();
+        let mut bytes = [0; 4];
+        unsafe { device.read_buffer(readback, &mut bytes) }.unwrap();
+        let depth = f32::from_le_bytes(bytes);
+        assert!((depth - 0.375).abs() < 1.0e-6, "sampled depth: {depth}");
+        device.destroy_texture(texture).unwrap();
+        drop(device);
+        assert_eq!(log.error_count(), 0, "{:?}", log.messages());
+    }
+
+    #[test]
+    #[ignore = "requires slangc and Vulkan 1.3 with synchronization validation"]
     fn compute_feeds_indexed_dynamic_rendering_and_frame_slots_reuse_objects() {
         let mut device = VulkanDevice::new(DeviceOptions {
             validation: true,

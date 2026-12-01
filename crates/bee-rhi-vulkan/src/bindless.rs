@@ -185,6 +185,7 @@ impl Bindless {
     pub fn texture(
         &mut self,
         view: vk::ImageView,
+        sampled_view: vk::ImageView,
         usage: TextureUsage,
     ) -> Result<[BindlessIndex; 2]> {
         if !usage.intersects(TextureUsage::SAMPLED | TextureUsage::STORAGE) {
@@ -207,15 +208,17 @@ impl Bindless {
         } else {
             BindlessIndex::INVALID
         };
-        for (kind, index, layout) in [
+        for (kind, index, view, layout) in [
             (
                 BindlessKind::SampledTexture,
                 sampled,
+                sampled_view,
                 vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
             ),
             (
                 BindlessKind::StorageTexture,
                 storage,
+                view,
                 vk::ImageLayout::GENERAL,
             ),
         ] {
