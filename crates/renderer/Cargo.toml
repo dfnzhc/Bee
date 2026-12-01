@@ -1,11 +1,11 @@
 [package]
-name = "bee-renderer"
+name = "bee-renderer-legacy"
 version = "0.1.0"
 edition = "2021"
 
 [dependencies]
 ash = "=0.38.0"
 bee-vulkan = { path = "../vulkan" }
-bee-scene = { path = "../scene" }
+bee-scene = { path = "../scene", package = "bee-scene-legacy" }
 rayon = "1.12"
 serde = { version = "1", features = ["derive"] }

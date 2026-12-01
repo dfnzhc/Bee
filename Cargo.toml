@@ -4,6 +4,7 @@ members = [
     "crates/bee-rg",
     "crates/bee-rhi",
     "crates/bee-rhi-vulkan",
+    "crates/bee-scene",
     "crates/bee-shader",
     "crates/renderer",
     "crates/scene",

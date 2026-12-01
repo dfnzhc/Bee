@@ -8,8 +8,8 @@ storage-test-checkpoints = []
 
 [dependencies]
 async-channel = "2.5"
-bee-renderer = { path = "../renderer" }
-bee-scene = { path = "../scene" }
+bee-renderer = { path = "../renderer", package = "bee-renderer-legacy" }
+bee-scene = { path = "../scene", package = "bee-scene-legacy" }
 bee-vulkan = { path = "../vulkan" }
 gpui = { version = "=0.2.2", default-features = false, features = ["windows-manifest"] }
 gpui-component = "=0.5.1"
