@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/bee",
+    "crates/bee-rg",
     "crates/bee-rhi",
     "crates/bee-rhi-vulkan",
     "crates/bee-shader",

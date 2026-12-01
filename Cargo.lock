@@ -599,6 +599,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bee-rg"
+version = "0.1.0"
+dependencies = [
+ "bee-rhi",
+ "bee-rhi-vulkan",
+ "bee-shader",
+ "bitflags 2.13.2",
+ "rayon",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "bee-rhi"
 version = "0.1.0"
 dependencies = [

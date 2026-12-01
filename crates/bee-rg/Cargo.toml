@@ -1,0 +1,14 @@
+[package]
+name = "bee-rg"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+bee-rhi = { path = "../bee-rhi" }
+bitflags = "2"
+rayon = "1.12"
+thiserror = "2"
+
+[dev-dependencies]
+bee-rhi-vulkan = { path = "../bee-rhi-vulkan" }
+bee-shader = { path = "../bee-shader" }
