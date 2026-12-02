@@ -7,8 +7,5 @@ members = [
     "crates/bee-rhi-vulkan",
     "crates/bee-scene",
     "crates/bee-shader",
-    "crates/renderer",
-    "crates/scene",
-    "crates/vulkan",
 ]
 resolver = "2"
