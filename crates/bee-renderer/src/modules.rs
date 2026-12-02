@@ -17,6 +17,29 @@ pub enum ModuleKind {
     Custom(String),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum ModuleParams {
+    #[default]
+    None,
+    ToneMapping {
+        exposure_ev: f32,
+    },
+    /// 保留第 1 版文件的曝光值，并沿用旧版的执行范围。
+    LegacyToneMapping {
+        exposure_ev: f32,
+    },
+}
+
+impl ModuleParams {
+    pub(crate) fn exposure_or(self, default: f32) -> f32 {
+        match self {
+            Self::ToneMapping { exposure_ev } => exposure_ev,
+            Self::LegacyToneMapping { exposure_ev } => exposure_ev.clamp(-126.0, 126.0),
+            Self::None => default,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PortType {
     LinearSceneColor,
@@ -49,6 +72,19 @@ pub struct Edge {
     pub from_port: String,
     pub to_node: NodeId,
     pub to_port: String,
+}
+
+impl ModuleKind {
+    pub fn builtin_ports(&self) -> Option<(&'static [PortDesc], &'static [PortDesc])> {
+        const COLOR: &[PortDesc] = &[PortDesc::required("color", PortType::LinearSceneColor)];
+        const DISPLAY: &[PortDesc] = &[PortDesc::required("display", PortType::DisplayColor)];
+        Some(match self {
+            Self::Rasterization | Self::PathTracing => (&[], COLOR),
+            Self::ToneMapping => (COLOR, DISPLAY),
+            Self::Output => (DISPLAY, &[]),
+            Self::Custom(_) => return None,
+        })
+    }
 }
 
 impl Edge {
@@ -86,6 +122,7 @@ pub struct DisplayTarget {
 
 pub struct ModuleBuildContext<'a, 'graph, D> {
     pub node: NodeId,
+    pub params: ModuleParams,
     pub graph: &'a mut GraphBuilder<'graph>,
     pub device: &'a mut D,
     pub inputs: &'a PortValues,
@@ -93,6 +130,7 @@ pub struct ModuleBuildContext<'a, 'graph, D> {
     /// 仅直接连接到输出汇点的模块可写入目标。
     pub display_target: Option<DisplayTarget>,
     pub active: bool,
+    pub(crate) display_exposure_ev: f32,
     pub(crate) work: &'a mut RenderWork,
 }
 
@@ -159,9 +197,8 @@ impl<D: Device> ModuleRegistry<D> {
     }
 
     fn ports(&self, kind: &ModuleKind) -> Result<(&[PortDesc], &[PortDesc])> {
-        const DISPLAY: &[PortDesc] = &[PortDesc::required("display", PortType::DisplayColor)];
         if *kind == ModuleKind::Output {
-            return Ok((DISPLAY, &[]));
+            return Ok(kind.builtin_ports().unwrap());
         }
         let module = self
             .entries
@@ -171,37 +208,82 @@ impl<D: Device> ModuleRegistry<D> {
     }
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ModuleNode {
+    pub kind: ModuleKind,
+    #[serde(default)]
+    pub params: ModuleParams,
+    #[serde(default)]
+    pub position: Option<[f32; 2]>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ModuleGraph {
     next: u32,
-    nodes: BTreeMap<NodeId, ModuleKind>,
+    nodes: BTreeMap<NodeId, ModuleNode>,
     edges: Vec<Edge>,
 }
 
 impl ModuleGraph {
+    /// 布局变化不影响已经生效的渲染流程。
+    pub fn same_execution(&self, other: &Self) -> bool {
+        self.edges == other.edges
+            && self.nodes.len() == other.nodes.len()
+            && self
+                .nodes
+                .iter()
+                .zip(&other.nodes)
+                .all(|((id, a), (other_id, b))| {
+                    id == other_id && a.kind == b.kind && a.params == b.params
+                })
+    }
+
     pub fn add_node(&mut self, kind: ModuleKind) -> NodeId {
-        let id = NodeId(self.next);
-        self.next = self.next.checked_add(1).expect("module node ID exhausted");
-        self.nodes.insert(id, kind);
+        // 文件中的计数器可能指向已占用的 ID，不能覆盖现有节点。
+        let id = (self.next..=u32::MAX)
+            .chain(0..self.next)
+            .map(NodeId)
+            .find(|id| !self.nodes.contains_key(id))
+            .expect("module node ID exhausted");
+        self.next = id.0.wrapping_add(1);
+        self.nodes.insert(
+            id,
+            ModuleNode {
+                kind,
+                params: ModuleParams::None,
+                position: None,
+            },
+        );
         id
     }
 
     pub fn set_kind(&mut self, id: NodeId, kind: ModuleKind) -> Result<()> {
-        *self
-            .nodes
-            .get_mut(&id)
-            .ok_or_else(|| Error::Invalid(format!("unknown module node {id:?}")))? = kind;
+        let node = self
+            .node_mut(id)
+            .ok_or_else(|| Error::Invalid(format!("unknown module node {id:?}")))?;
+        if node.kind != kind {
+            node.kind = kind;
+            node.params = ModuleParams::None;
+        }
         Ok(())
     }
 
     pub fn remove_node(&mut self, id: NodeId) -> Option<ModuleKind> {
         self.edges
             .retain(|edge| edge.from_node != id && edge.to_node != id);
-        self.nodes.remove(&id)
+        self.nodes.remove(&id).map(|node| node.kind)
     }
 
     pub fn nodes(&self) -> impl Iterator<Item = (NodeId, &ModuleKind)> {
-        self.nodes.iter().map(|(&id, kind)| (id, kind))
+        self.nodes.iter().map(|(&id, node)| (id, &node.kind))
+    }
+
+    pub fn node(&self, id: NodeId) -> Option<&ModuleNode> {
+        self.nodes.get(&id)
+    }
+
+    pub fn node_mut(&mut self, id: NodeId) -> Option<&mut ModuleNode> {
+        self.nodes.get_mut(&id)
     }
 
     pub fn edges(&self) -> &[Edge] {
@@ -218,19 +300,87 @@ impl ModuleGraph {
             .retain(|edge| edge.to_node != node || edge.to_port != port);
     }
 
+    pub fn disconnect_edge(&mut self, edge: &Edge) {
+        self.edges.retain(|existing| existing != edge);
+    }
+
     pub fn validate_structure(&self, registry: &ModuleRegistry<impl Device>) -> Result<()> {
-        self.order(registry, false).map(|_| ())
+        self.order(|kind| registry.ports(kind), false).map(|_| ())
     }
 
     pub fn topological_order(&self, registry: &ModuleRegistry<impl Device>) -> Result<Vec<NodeId>> {
-        self.order(registry, true)
+        self.order(|kind| registry.ports(kind), true)
     }
 
-    fn order(&self, registry: &ModuleRegistry<impl Device>, complete: bool) -> Result<Vec<NodeId>> {
+    pub fn validate_builtin(&self) -> Result<()> {
+        self.order(
+            |kind| {
+                kind.builtin_ports()
+                    .ok_or_else(|| Error::Invalid(format!("unknown built-in module {kind:?}")))
+            },
+            true,
+        )
+        .map(|_| ())
+    }
+
+    /// 草稿可包含暂时不能执行的连接，保存时只校验数据完整性。
+    pub fn validate_draft_data(&self) -> Result<()> {
+        for (&id, node) in &self.nodes {
+            let finite = match node.params {
+                ModuleParams::None => true,
+                ModuleParams::ToneMapping { exposure_ev }
+                | ModuleParams::LegacyToneMapping { exposure_ev } => exposure_ev.is_finite(),
+            };
+            if node.kind.builtin_ports().is_none()
+                || !finite
+                || node
+                    .position
+                    .is_some_and(|pos| !pos.into_iter().all(f32::is_finite))
+            {
+                return Err(Error::Invalid(format!(
+                    "invalid saved module data at {id:?}"
+                )));
+            }
+        }
+        for edge in &self.edges {
+            if !self.nodes.contains_key(&edge.from_node) || !self.nodes.contains_key(&edge.to_node)
+            {
+                return Err(Error::Invalid(format!(
+                    "edge {edge:?} refers to a missing module"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn order<'a>(
+        &self,
+        ports: impl Fn(&ModuleKind) -> Result<(&'a [PortDesc], &'a [PortDesc])>,
+        complete: bool,
+    ) -> Result<Vec<NodeId>> {
         let ports = self
             .nodes
             .iter()
-            .map(|(&id, kind)| registry.ports(kind).map(|ports| (id, ports)))
+            .map(|(&id, node)| {
+                if let ModuleParams::ToneMapping { exposure_ev }
+                | ModuleParams::LegacyToneMapping { exposure_ev } = node.params
+                {
+                    if node.kind != ModuleKind::ToneMapping {
+                        return Err(Error::Invalid(format!(
+                            "exposure requires a tone mapping node, got {id:?}"
+                        )));
+                    }
+                    if !exposure_ev.is_finite()
+                        || (matches!(node.params, ModuleParams::ToneMapping { .. })
+                            && !exposure_ev.exp2().is_finite())
+                    {
+                        return Err(Error::Invalid(format!(
+                            "tone mapping node {id:?} has an invalid exposure_ev"
+                        )));
+                    }
+                }
+                ports(&node.kind).map(|ports| (id, ports))
+            })
             .collect::<Result<BTreeMap<_, _>>>()?;
         let mut incoming: BTreeMap<_, usize> = self.nodes.keys().map(|&id| (id, 0)).collect();
         let mut occupied = BTreeSet::new();
@@ -266,7 +416,7 @@ impl ModuleGraph {
             if self
                 .nodes
                 .values()
-                .filter(|&kind| *kind == ModuleKind::Output)
+                .filter(|node| node.kind == ModuleKind::Output)
                 .count()
                 != 1
             {
@@ -366,7 +516,7 @@ impl ModuleGraph {
         let output_node = self
             .nodes
             .iter()
-            .find(|(_, kind)| **kind == ModuleKind::Output)
+            .find(|(_, node)| node.kind == ModuleKind::Output)
             .unwrap()
             .0;
         let output_edge = self
@@ -374,6 +524,9 @@ impl ModuleGraph {
             .iter()
             .find(|edge| edge.to_node == *output_node)
             .unwrap();
+        let display_exposure_ev = self.nodes[&output_edge.from_node]
+            .params
+            .exposure_or(frame.world.display.exposure_ev);
         let mut upstream: BTreeMap<NodeId, PortValues> = BTreeMap::new();
         for node in order.into_iter().filter(|node| node != output_node) {
             let mut inputs = PortValues::new();
@@ -388,14 +541,17 @@ impl ModuleGraph {
                     })?;
                 inputs.insert(edge.to_port.clone(), *value);
             }
-            let module = registry.entries.get_mut(&self.nodes[&node]).unwrap();
+            let info = &self.nodes[&node];
+            let module = registry.entries.get_mut(&info.kind).unwrap();
             let values = module.record_into_graph(&mut ModuleBuildContext {
                 node,
+                params: info.params,
                 graph,
                 device,
                 inputs: &inputs,
                 frame,
                 active: active.contains(&node),
+                display_exposure_ev,
                 work,
                 display_target: if output_edge.from_node == node {
                     display_target
@@ -430,12 +586,27 @@ pub struct Fallback {
     pub reasons: Vec<String>,
 }
 
+#[derive(Clone)]
 pub struct FlowState {
     applied: ModuleGraph,
     draft: ModuleGraph,
 }
 
 impl FlowState {
+    pub fn from_saved(applied: ModuleGraph, draft: ModuleGraph) -> Result<Self> {
+        applied.validate_draft_data()?;
+        applied.validate_builtin()?;
+        draft.validate_draft_data()?;
+        Ok(Self { applied, draft })
+    }
+
+    pub fn apply_builtin(&mut self) -> Result<()> {
+        self.draft.validate_draft_data()?;
+        self.draft.validate_builtin()?;
+        self.applied = self.draft.clone();
+        Ok(())
+    }
+
     pub fn new(graph: ModuleGraph, registry: &ModuleRegistry<impl Device>) -> Result<Self> {
         graph.topological_order(registry)?;
         Ok(Self {
@@ -466,9 +637,9 @@ impl FlowState {
         let mut graph = self.applied.clone();
         let mut fallbacks = Vec::new();
         if let RayTracingSupport::Unavailable(reasons) = ray_tracing {
-            for (&node, kind) in &mut graph.nodes {
-                if *kind == ModuleKind::PathTracing {
-                    *kind = ModuleKind::Rasterization;
+            for (&node, info) in &mut graph.nodes {
+                if info.kind == ModuleKind::PathTracing {
+                    info.kind = ModuleKind::Rasterization;
                     fallbacks.push(Fallback {
                         node,
                         reasons: reasons.clone(),

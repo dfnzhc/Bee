@@ -12,20 +12,17 @@ pub(crate) fn compile(file: &str, entries: &[EntryPoint<'_>]) -> Result<Vec<Comp
 
 pub(crate) fn graphics(
     device: &mut impl Device,
-    shaders: &[CompiledShader],
-    format: Format,
+    [vertex, fragment]: [&CompiledShader; 2],
+    color: ColorTarget,
     depth: Option<DepthState>,
     cull_mode: CullMode,
     front_face: FrontFace,
 ) -> Result<PipelineId> {
     Ok(unsafe {
         device.create_pipeline(&PipelineDesc::Graphics(GraphicsPipelineDesc {
-            vertex: shaders[0].code(),
-            fragment: shaders[1].code(),
-            colors: &[ColorTarget {
-                format,
-                blend: BlendMode::None,
-            }],
+            vertex: vertex.code(),
+            fragment: fragment.code(),
+            colors: &[color],
             depth,
             cull_mode,
             front_face,

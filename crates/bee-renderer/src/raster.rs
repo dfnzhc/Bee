@@ -56,7 +56,7 @@ struct LastColor {
     key: AccumulationKey,
     extent: [u32; 2],
     slot: u32,
-    display_revision: u64,
+    display_exposure_ev: f32,
 }
 
 #[derive(Default)]
@@ -84,8 +84,11 @@ impl RasterModule {
         }
         let id = shaders::graphics(
             device,
-            &self.compiled,
-            Format::Rgba16Float,
+            [&self.compiled[0], &self.compiled[1]],
+            ColorTarget {
+                format: Format::Rgba16Float,
+                blend: BlendMode::None,
+            },
             Some(DepthState {
                 format: Format::D32Float,
                 compare: CompareOp::GreaterEqual,
@@ -135,12 +138,12 @@ impl<D: Device> RenderModule<D> for RasterModule {
         if let Some(&last) = self.last.get(&node) {
             if last.key == world.accumulation_key
                 && last.extent == extent
-                && last.display_revision != world.display_revision
+                && last.display_exposure_ev != ctx.display_exposure_ev
             {
                 self.pending.insert(
                     node,
                     LastColor {
-                        display_revision: world.display_revision,
+                        display_exposure_ev: ctx.display_exposure_ev,
                         ..last
                     },
                 );
@@ -295,7 +298,7 @@ impl<D: Device> RenderModule<D> for RasterModule {
                 key: world.accumulation_key,
                 extent,
                 slot,
-                display_revision: world.display_revision,
+                display_exposure_ev: ctx.display_exposure_ev,
             },
         );
         Ok(BTreeMap::from([(

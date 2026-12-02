@@ -8,10 +8,12 @@ bee-rg = { path = "../bee-rg" }
 bee-rhi = { path = "../bee-rhi" }
 bee-scene = { path = "../bee-scene" }
 bee-shader = { path = "../bee-shader" }
+egui = { version = "0.37", default-features = false }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 
 [dev-dependencies]
 bee-rg = { path = "../bee-rg", features = ["test-support"] }
 bee-rhi-vulkan = { path = "../bee-rhi-vulkan" }
+serde_json = "1"
 winit = "0.30"

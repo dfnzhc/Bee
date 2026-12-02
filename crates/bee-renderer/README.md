@@ -10,6 +10,12 @@
 
 `GpuScene` 依据场景修订同步设备本地数据。复用帧槽时只等待该槽之前的工作，BLAS 与 TLAS 构建直接提交给图形队列。一次实例位移只更新该实例数据及其 TLAS 输入记录。连续 32 次 TLAS 更新后，下一次位移触发完整构建。`FrameReport::work` 提供上传字节、构建、绘制与采样计数。
 
+## 界面合成
+
+`Renderer::record` 返回同一渲染图中的 `Rgba8Srgb` 视口输出。通过 `UiFrame::user_textures` 将该输出绑定至 `egui::TextureId::User`，再调用 `UiPass::record`，由同一次 `GraphExecutor::execute` 完成采样、叠加和呈现。执行后调用 `Renderer::finish_frame` 和 `UiPass::finish_frame`，退出时调用 `UiPass::close`。
+
+`UiPass` 使用物理像素剪裁、分帧槽网格缓冲和增量图集上传。sRGB 目标由硬件在线性空间混合并编码。UNORM 目标在图内的 `Rgba16Float` 瞬态附件混合，再全屏编码。`Load` 模式要求 UNORM 目标支持采样，以便先解码已有背景。`Clear` 接收线性色，也适用于只能作为颜色附件的交换链。
+
 ## 渲染语义
 
 - 光栅使用 Reverse-Z 深度和独立帧槽的 `Rgba16Float` 线性颜色。镜像实例切换光栅正面绕序，硬件光追统一使用网格局部空间的 CCW 正面。

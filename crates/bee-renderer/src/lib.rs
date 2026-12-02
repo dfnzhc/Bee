@@ -7,6 +7,7 @@ mod raster;
 mod renderer;
 mod shaders;
 mod tone_map;
+mod ui;
 
 pub use gpu_scene::{GpuScene, GpuSceneFrame, SceneWork};
 pub use modules::*;
@@ -14,6 +15,7 @@ pub use path_trace::PathTraceModule;
 pub use raster::RasterModule;
 pub use renderer::{FrameReport, FrameTarget, RenderWork, Renderer};
 pub use tone_map::ToneMapModule;
+pub use ui::{UiFrame, UiPass};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

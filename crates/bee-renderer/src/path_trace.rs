@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 struct Accumulation {
     key: AccumulationKey,
     extent: [u32; 2],
-    display_revision: u64,
+    display_exposure_ev: f32,
     samples: u32,
 }
 
@@ -100,14 +100,14 @@ impl<D: Device> RenderModule<D> for PathTraceModule {
             .copied()
             .filter(|last| last.extent == extent && last.key == world.accumulation_key);
         let skip = previous.is_some_and(|last| {
-            last.display_revision != world.display_revision || last.samples == u32::MAX
+            last.display_exposure_ev != ctx.display_exposure_ev || last.samples == u32::MAX
         });
         let reset = previous.is_none();
         let samples = previous.map_or(1, |last| if skip { last.samples } else { last.samples + 1 });
         let next = Accumulation {
             key: world.accumulation_key,
             extent,
-            display_revision: world.display_revision,
+            display_exposure_ev: ctx.display_exposure_ev,
             samples,
         };
         let history =

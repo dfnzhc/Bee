@@ -37,11 +37,11 @@ impl<D: Device> RenderModule<D> for ToneMapModule {
                 "tone mapped",
                 shaders::hdr_desc(
                     extent,
-                    Format::Rgba8Unorm,
+                    Format::Rgba8Srgb,
                     TextureUsage::COLOR_ATTACHMENT | TextureUsage::SAMPLED,
                 ),
             ),
-            format: Format::Rgba8Unorm,
+            format: Format::Rgba8Srgb,
         });
         if !ctx.active {
             return Ok(BTreeMap::from([(
@@ -57,8 +57,11 @@ impl<D: Device> RenderModule<D> for ToneMapModule {
             }
             let id = shaders::graphics(
                 ctx.device,
-                &self.compiled,
-                target.format,
+                [&self.compiled[0], &self.compiled[1]],
+                ColorTarget {
+                    format: target.format,
+                    blend: BlendMode::None,
+                },
                 None,
                 CullMode::None,
                 FrontFace::CounterClockwise,
@@ -80,7 +83,7 @@ impl<D: Device> RenderModule<D> for ToneMapModule {
                 blend: false,
             },
         )?;
-        let exposure = ctx.frame.world.display.exposure_ev;
+        let exposure = ctx.params.exposure_or(ctx.frame.world.display.exposure_ev);
         let encode_srgb = matches!(target.format, Format::Rgba8Unorm | Format::Bgra8Unorm) as u32;
         graph.set_recording(pass, move |encoder, resources| {
             let (texture, _) = resources.texture(output)?;
