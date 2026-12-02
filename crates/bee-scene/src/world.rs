@@ -2,8 +2,9 @@ use crate::{
     revisions::advance, valid_direction, Error, Point3, Result, Scene, SceneRevisions, Transform3,
     Vector3,
 };
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Camera {
     pub eye: Point3,
     pub target: Point3,
@@ -101,7 +102,7 @@ impl Camera {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RenderSettings {
     pub max_path_bounces: u32,
 }

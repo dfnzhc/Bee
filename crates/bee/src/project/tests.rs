@@ -230,7 +230,7 @@ fn backup_identity_version_and_content_are_validated() {
             encode(
                 &backup,
                 &SceneFile {
-                    format_version: FORMAT_VERSION,
+                    format_version: SCENE_VERSION,
                     scene_id: id,
                     content: content(0),
                 },
@@ -239,8 +239,8 @@ fn backup_identity_version_and_content_are_validated() {
             "invalid content",
         ),
         (
-            br#"{"format_version":2}"#.to_vec(),
-            "unsupported format version 2",
+            br#"{"format_version":3}"#.to_vec(),
+            "unsupported format version 3",
         ),
         (b"{ torn backup".to_vec(), "key must be a string"),
     ] {
@@ -272,11 +272,11 @@ fn recovery_rejects_external_changes_and_protects_newer_format() {
     assert!(
         matches!(project.restore_backup(offered), Err(Error::Changed(changed)) if changed == backup_path)
     );
-    let newer = br#"{"format_version":2}"#;
+    let newer = br#"{"format_version":3}"#;
     fs::write(&path, newer).unwrap();
     assert!(matches!(
         project.restore_backup(project.read_backup(id).unwrap()),
-        Err(Error::UnsupportedVersion { version: 2, .. })
+        Err(Error::UnsupportedVersion { version: 3, .. })
     ));
     assert_eq!(fs::read(&backup_path).unwrap(), external_backup);
     assert_eq!(fs::read(&path).unwrap(), newer);

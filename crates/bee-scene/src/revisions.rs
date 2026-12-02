@@ -29,6 +29,7 @@ pub(crate) fn advance(counter: &mut u64) {
     *counter = counter.checked_add(1).expect("revision exhausted");
 }
 
+#[derive(Debug)]
 pub(crate) struct Changes<K> {
     revision: u64,
     floor: u64,
@@ -79,6 +80,7 @@ impl<K: Copy + Eq + Hash> Changes<K> {
     }
 }
 
+#[derive(Debug)]
 pub(crate) struct Tracking {
     id: u64,
     pub meshes: Changes<MeshId>,

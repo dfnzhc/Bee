@@ -1,31 +1,25 @@
 use bee_scene::{inverse_instance_transform, Angle, Transform3, Vector3};
 
-pub(crate) const AXES: [Vector3; 3] = [
+pub const AXES: [Vector3; 3] = [
     Vector3::new(1.0, 0.0, 0.0),
     Vector3::new(0.0, 1.0, 0.0),
     Vector3::new(0.0, 0.0, 1.0),
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct InstanceKey {
-    pub generation: u64,
-    pub index: usize,
-}
-
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct TransformEdit {
+pub struct TransformEdit {
     pub matrix: Transform3,
     pub components: Option<Components>,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Components {
+pub struct Components {
     pub degrees: [f32; 3],
     pub scale: [f32; 3],
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Field {
+pub enum Field {
     Position,
     Rotation,
     Scale,
@@ -66,8 +60,8 @@ impl TransformEdit {
         reference: Self,
     ) -> Result<Self, &'static str> {
         let mut components = self.components.ok_or("Rotation is read-only.")?;
-        if radians == 0.0 {
-            return Ok(self);
+        if axis >= AXES.len() || !radians.is_finite() {
+            return Err("Invalid axis or rotation angle.");
         }
         let rotation = components.rotation();
         let delta = axis_rotation(axis, radians);
@@ -78,14 +72,19 @@ impl TransformEdit {
         };
         components.degrees =
             euler_degrees(rotation, reference.components.unwrap_or(components).degrees);
-        Self::validated(
-            components.compose_basis(self.position(), rotation),
-            Some(components),
-        )
+        let matrix = if radians == 0.0 {
+            self.matrix
+        } else {
+            components.compose_basis(self.position(), rotation)
+        };
+        Self::validated(matrix, Some(components))
     }
 
     pub fn scaled(self, axis: Option<usize>, factor: f32) -> Result<Self, &'static str> {
         let mut components = self.components.ok_or("Scale is read-only.")?;
+        if axis.is_some_and(|axis| axis >= AXES.len()) || !factor.is_finite() {
+            return Err("Invalid axis or scale factor.");
+        }
         let smallest = match axis {
             Some(index) => components.scale[index].abs(),
             None => components
@@ -108,6 +107,9 @@ impl TransformEdit {
     }
 
     pub fn with_field(self, field: Field, axis: usize, value: f32) -> Result<Self, &'static str> {
+        if axis >= AXES.len() {
+            return Err("Invalid axis.");
+        }
         if !value.is_finite() {
             return Err("Enter a finite number.");
         }

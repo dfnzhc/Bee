@@ -3,11 +3,13 @@
 mod assets;
 mod builtin;
 mod revisions;
+mod storage;
 mod world;
 
 pub use assets::*;
 use revisions::Tracking;
 pub use revisions::{DirtyScene, SceneRevisions};
+use serde::{Deserialize, Serialize};
 use slotmap::{new_key_type, Key, SlotMap};
 pub use world::*;
 
@@ -22,6 +24,7 @@ new_key_type! {
 pub type Point3 = euclid::default::Point3D<f32>;
 pub type Vector3 = euclid::default::Vector3D<f32>;
 pub type Transform3 = euclid::default::Transform3D<f32>;
+pub type Angle = euclid::Angle<f32>;
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -38,8 +41,11 @@ pub enum Error {
     InUse(&'static str),
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(transparent)]
 struct Asset<T> {
     value: T,
+    #[serde(skip)]
     references: usize,
 }
 
@@ -63,7 +69,8 @@ fn remove_asset<K: Key, T>(
     Ok(assets.remove(id).unwrap().value)
 }
 
-#[derive(Default)]
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(try_from = "storage::StoredScene")]
 pub struct Scene {
     meshes: SlotMap<MeshId, Asset<Mesh>>,
     textures: SlotMap<TextureAssetId, Asset<TextureAsset>>,
@@ -71,7 +78,22 @@ pub struct Scene {
     lights: SlotMap<LightId, Light>,
     instances: SlotMap<InstanceId, Instance>,
     environment: Environment,
+    #[serde(skip)]
     tracking: Tracking,
+}
+
+impl Clone for Scene {
+    fn clone(&self) -> Self {
+        Self {
+            meshes: self.meshes.clone(),
+            textures: self.textures.clone(),
+            materials: self.materials.clone(),
+            lights: self.lights.clone(),
+            instances: self.instances.clone(),
+            environment: self.environment,
+            tracking: Tracking::default(),
+        }
+    }
 }
 
 impl Scene {

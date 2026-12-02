@@ -1,40 +1,41 @@
-use crate::project::SceneContent;
-use bee_renderer::{Module, ModuleGraph, PreparedFlow, RenderFlow};
-use bee_scene::{Camera, DisplayParameters, RenderParameters, Scene, SceneState};
-use serde::{Deserialize, Serialize};
+mod v1;
 
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+use crate::project::SceneContent;
+use bee_renderer::{Edge, FlowState, ModuleGraph, ModuleKind};
+use bee_scene::{Camera, Environment, RenderSettings, Scene, WorldState};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Deserialize, Serialize)]
 pub struct SceneDocument {
     pub scene: Scene,
     pub start_camera: Camera,
-    pub render: RenderParameters,
+    pub render: RenderSettings,
     pub applied_flow: ModuleGraph,
     pub draft_flow: ModuleGraph,
-}
-
-pub struct PreparedScene {
-    pub state: SceneState,
-    pub flow: RenderFlow,
-    pub preview: PreparedFlow,
-    pub preview_reason: Option<String>,
 }
 
 impl SceneDocument {
     pub fn blank() -> Self {
         let mut graph = ModuleGraph::default();
-        let raster = graph.add(Module::Rasterization);
-        graph.add(Module::PathTracing);
-        let tone = graph.add(Module::ToneMapping { exposure_ev: 0.0 });
-        let output = graph.add(Module::ViewportOutput);
-        graph.connect(raster, tone).unwrap();
-        graph.connect(tone, output).unwrap();
+        let raster = graph.add_node(ModuleKind::Rasterization);
+        let tone = graph.add_node(ModuleKind::ToneMapping);
+        let output = graph.add_node(ModuleKind::Output);
+        for (index, id) in [raster, tone, output].into_iter().enumerate() {
+            graph.node_mut(id).unwrap().position = Some([index as f32 * 190.0, 40.0]);
+        }
+        graph.connect(Edge::new(raster, "color", tone, "color"));
+        graph.connect(Edge::new(tone, "display", output, "display"));
+        let mut scene = Scene::default();
+        scene
+            .set_environment(Environment::Constant([0.03; 3]))
+            .unwrap();
         Self {
-            scene: Scene::blank(),
+            scene,
             start_camera: Camera::default(),
-            render: RenderParameters::default(),
+            render: RenderSettings::default(),
             draft_flow: graph.clone(),
             applied_flow: graph,
         }
@@ -47,64 +48,38 @@ impl SceneDocument {
         }
     }
 
-    pub fn prepare(&self, path_unavailable: Option<String>) -> Result<PreparedScene, String> {
-        self.prepare_with_previous(path_unavailable, None)
+    pub fn world(&self) -> bee_scene::Result<WorldState> {
+        let mut world = WorldState::new(self.scene.clone());
+        world.set_camera(self.start_camera)?;
+        world.set_render_settings(self.render)?;
+        Ok(world)
     }
 
-    pub fn prepare_with_previous(
-        &self,
-        path_unavailable: Option<String>,
-        previous: Option<&PreparedFlow>,
-    ) -> Result<PreparedScene, String> {
-        self.validate_scene()?;
-        let flow = RenderFlow::from_saved(self.applied_flow.clone(), self.draft_flow.clone())?;
-        let (source, _) = self.applied_flow.display_source()?;
-        let preview_reason = path_unavailable
-            .filter(|_| self.applied_flow.module(source) == Some(Module::PathTracing));
-        let preview = if preview_reason.is_some() {
-            // 只替换执行时的源节点，保留文档的生效流程、草稿与曝光。
-            let mut raster = self.applied_flow.clone();
-            *raster.module_mut(source).unwrap() = Module::Rasterization;
-            PreparedFlow::prepare(&raster, previous)?
-        } else {
-            PreparedFlow::prepare(&self.applied_flow, previous)?
-        };
-        let state = SceneState::new(
-            self.scene.clone(),
-            self.start_camera,
-            self.render,
-            DisplayParameters {
-                exposure_ev: preview.exposure_ev,
-            },
-        );
-        Ok(PreparedScene {
-            state,
-            flow,
-            preview,
-            preview_reason,
-        })
-    }
-
-    fn validate_scene(&self) -> Result<(), String> {
-        self.scene.validate()?;
-        if !self.start_camera.is_valid() {
-            return Err("invalid start camera".into());
-        }
-        if !self.render.is_valid() {
-            return Err("invalid render parameters".into());
-        }
-        Ok(())
+    pub fn flow(&self) -> bee_renderer::Result<FlowState> {
+        FlowState::from_saved(self.applied_flow.clone(), self.draft_flow.clone())
     }
 }
 
 impl SceneContent for SceneDocument {
     fn validate(&self) -> Result<(), String> {
-        self.validate_scene()?;
+        self.start_camera
+            .matrices(1.0)
+            .map_err(|error| format!("invalid start camera: {error}"))?;
+        if self.render.max_path_bounces == 0 {
+            return Err("invalid render parameters: zero path bounce limit".into());
+        }
         self.applied_flow
-            .validate()
+            .validate_draft_data()
+            .and_then(|()| self.applied_flow.validate_builtin())
             .map_err(|error| format!("invalid applied flow: {error}"))?;
         self.draft_flow
-            .validate_structure()
+            .validate_draft_data()
             .map_err(|error| format!("invalid flow draft: {error}"))
+    }
+
+    fn migrate_v1(content: serde_json::Value) -> Result<Self, String> {
+        serde_json::from_value::<v1::Document>(content)
+            .map_err(|error| error.to_string())?
+            .migrate()
     }
 }

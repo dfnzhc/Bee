@@ -155,7 +155,7 @@ impl GpuScene {
             if let Some(previous) = self.meshes.remove(&key) {
                 previous.close(device)?;
             }
-            if let Some(mesh) = scene.mesh(key) {
+            if let Some(mesh) = scene.mesh(key).filter(|mesh| !mesh.indices.is_empty()) {
                 let geometry = GpuMesh::upload(device, mesh, rt, &mut uploads, &mut work)?;
                 self.meshes.insert(key, geometry);
                 work.meshes_uploaded += 1;
@@ -303,12 +303,15 @@ impl GpuScene {
             || dirty.instances.iter().any(|key| {
                 match (
                     self.instances.binary_search_by_key(key, |&(id, _)| id),
-                    scene.instance(*key),
+                    scene
+                        .instance(*key)
+                        .filter(|new| self.meshes.contains_key(&new.mesh)),
                 ) {
                     (Ok(i), Some(new)) => {
                         let old = self.instances[i].1;
                         old.mesh != new.mesh || old.material != new.material
                     }
+                    (Err(_), None) => false,
                     _ => true,
                 }
             });
@@ -316,6 +319,7 @@ impl GpuScene {
         if reconstruct {
             self.instances = scene
                 .instances()
+                .filter(|(_, instance)| self.meshes.contains_key(&instance.mesh))
                 .map(|(key, value)| (key, *value))
                 .collect();
             self.instances.sort_unstable_by_key(|&(id, _)| id);
@@ -348,10 +352,9 @@ impl GpuScene {
                 }
             }
             for key in dirty.instances {
-                let i = self
-                    .instances
-                    .binary_search_by_key(&key, |&(id, _)| id)
-                    .unwrap();
+                let Ok(i) = self.instances.binary_search_by_key(&key, |&(id, _)| id) else {
+                    continue;
+                };
                 let instance = *scene.instance(key).unwrap();
                 if instance.transform == self.instances[i].1.transform {
                     continue;

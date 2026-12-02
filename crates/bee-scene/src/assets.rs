@@ -1,8 +1,9 @@
 use crate::{Error, MaterialId, MeshId, Result, TextureAssetId, Transform3, Vector3};
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Vertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
@@ -10,7 +11,7 @@ pub struct Vertex {
     pub uv: [f32; 2],
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum IndexBuffer {
     U16(Arc<[u16]>),
     U32(Arc<[u32]>),
@@ -29,7 +30,7 @@ impl IndexBuffer {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Mesh {
     pub vertices: Arc<[Vertex]>,
     pub indices: IndexBuffer,
@@ -41,11 +42,11 @@ impl Mesh {
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
-        if self.vertices.is_empty() || self.vertices.len() > u32::MAX as usize {
+        if self.vertices.len() > u32::MAX as usize {
             return Err(Error::Invalid("mesh vertex count"));
         }
         let count = self.indices.len();
-        if count == 0 || count > u32::MAX as usize || count % 3 != 0 {
+        if count > u32::MAX as usize || count % 3 != 0 {
             return Err(Error::Invalid("triangle index count"));
         }
         for (i, vertex) in self.vertices.iter().enumerate() {
@@ -81,14 +82,14 @@ impl Mesh {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum TextureFormat {
     Rgba8Srgb,
     Rgba8Unorm,
     Rgba32Float,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TextureAsset {
     pub extent: [u32; 2],
     pub format: TextureFormat,
@@ -124,7 +125,7 @@ impl TextureAsset {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Material {
     pub base_color: [f32; 4],
     pub emissive: [f32; 3],
@@ -149,19 +150,19 @@ impl Default for Material {
 
 impl Material {
     pub(crate) fn validate(self) -> Result<()> {
-        if !self
-            .base_color
+        if ![self.base_color[3], self.metallic, self.roughness]
             .into_iter()
-            .chain([self.metallic, self.roughness])
             .all(|value| (0.0..=1.0).contains(&value))
         {
             return Err(Error::Invalid("base color, metallic or roughness"));
         }
+        // 第 1 版文件允许大于 1 的基础反照率。
+        check_radiance([self.base_color[0], self.base_color[1], self.base_color[2]])?;
         check_radiance(self.emissive)
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Light {
     Point {
         position: [f32; 3],
@@ -241,7 +242,7 @@ pub(crate) fn check_radiance(color: [f32; 3]) -> Result<()> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Environment {
     Constant([f32; 3]),
     Equirectangular(TextureAssetId),
@@ -262,7 +263,7 @@ impl Environment {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Instance {
     pub mesh: MeshId,
     pub material: MaterialId,
@@ -275,7 +276,8 @@ impl Instance {
     }
 }
 
-pub(crate) fn inverse_instance_transform(transform: Transform3) -> Result<Transform3> {
+/// 校验实例矩阵为有限、可逆的仿射变换，并返回其逆矩阵。
+pub fn inverse_instance_transform(transform: Transform3) -> Result<Transform3> {
     if !transform.to_array().into_iter().all(f32::is_finite)
         || [transform.m14, transform.m24, transform.m34, transform.m44] != [0.0, 0.0, 0.0, 1.0]
         || !transform.determinant().is_finite()

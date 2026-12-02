@@ -19,7 +19,8 @@ use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-const FORMAT_VERSION: u32 = 1;
+const MANIFEST_VERSION: u32 = 1;
+const SCENE_VERSION: u32 = 2;
 const MANIFEST: &str = "project.beeproj";
 const SCENES: &str = "Scenes";
 const ASSETS: &str = "Assets";
@@ -45,7 +46,7 @@ pub enum Error {
 }
 
 impl Error {
-    fn invalid(path: &Path, reason: impl ToString) -> Self {
+    pub(crate) fn invalid(path: &Path, reason: impl ToString) -> Self {
         Self::Invalid {
             path: path.to_owned(),
             reason: reason.to_string(),
@@ -94,13 +95,17 @@ impl Manifest {
 // 场景层负责数据约束，存储层对正式文件和备份使用同一套校验。
 pub trait SceneContent: Serialize + DeserializeOwned {
     fn validate(&self) -> std::result::Result<(), String>;
+
+    fn migrate_v1(content: serde_json::Value) -> std::result::Result<Self, String> {
+        serde_json::from_value(content).map_err(|error| error.to_string())
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
 struct SceneFile<C> {
     format_version: u32,
-    scene_id: Uuid,
-    content: C,
+    pub scene_id: Uuid,
+    pub content: C,
 }
 
 #[derive(Debug)]
@@ -152,6 +157,11 @@ impl<C: SceneContent> Project<C> {
         let root = io_at(root, root.canonicalize())?;
         let path = root.join(MANIFEST);
         let saved_manifest = read(&path)?;
+        check_version(
+            &path,
+            read_version(&path, &saved_manifest)?,
+            &[MANIFEST_VERSION],
+        )?;
         let manifest: Manifest = decode(&path, &saved_manifest)?;
         manifest.validate(&path)?;
         check_dir(&root, SCENES, true)?;
@@ -179,7 +189,7 @@ impl<C: SceneContent> Project<C> {
         };
         let id = Uuid::new_v4();
         let manifest = Manifest {
-            format_version: FORMAT_VERSION,
+            format_version: MANIFEST_VERSION,
             project_id: Uuid::new_v4(),
             name: name.to_owned(),
             scenes: vec![SceneEntry {
@@ -487,46 +497,63 @@ fn encode(path: &Path, value: &impl Serialize) -> Result<Vec<u8>> {
     serde_json::to_vec_pretty(value).map_err(|error| Error::invalid(path, error))
 }
 
-fn decode<T: DeserializeOwned>(path: &Path, bytes: &[u8]) -> Result<T> {
+fn read_version(path: &Path, bytes: &[u8]) -> Result<u32> {
     #[derive(Deserialize)]
     struct Header {
         format_version: u32,
     }
-    let header: Header =
-        serde_json::from_slice(bytes).map_err(|error| Error::invalid(path, error))?;
-    if header.format_version != FORMAT_VERSION {
+    Ok(decode::<Header>(path, bytes)?.format_version)
+}
+
+fn check_version(path: &Path, version: u32, supported: &[u32]) -> Result<()> {
+    if !supported.contains(&version) {
         return Err(Error::UnsupportedVersion {
             path: path.to_owned(),
-            version: header.format_version,
+            version,
         });
     }
+    Ok(())
+}
+
+fn decode<T: DeserializeOwned>(path: &Path, bytes: &[u8]) -> Result<T> {
     serde_json::from_slice(bytes).map_err(|error| Error::invalid(path, error))
 }
 
-fn encode_scene(path: &Path, id: Uuid, content: &impl SceneContent) -> Result<Vec<u8>> {
+fn encode_scene<C: SceneContent>(path: &Path, id: Uuid, content: &C) -> Result<Vec<u8>> {
     content
         .validate()
         .map_err(|error| Error::invalid(path, error))?;
-    encode(
-        path,
-        &SceneFile {
-            format_version: FORMAT_VERSION,
-            scene_id: id,
-            content,
-        },
-    )
+    serde_json::to_vec_pretty(&SceneFile {
+        format_version: SCENE_VERSION,
+        scene_id: id,
+        content,
+    })
+    .map_err(|error| Error::invalid(path, error))
 }
 
 fn decode_scene<C: SceneContent>(path: &Path, id: Uuid, bytes: &[u8]) -> Result<C> {
-    let scene: SceneFile<C> = decode(path, bytes)?;
-    if scene.scene_id != id {
-        return Err(Error::invalid(path, "scene id does not match the manifest"));
-    }
-    scene
-        .content
+    let check_id = |file_id| {
+        if file_id == id {
+            Ok(())
+        } else {
+            Err(Error::invalid(path, "scene id does not match the manifest"))
+        }
+    };
+    let version = read_version(path, bytes)?;
+    check_version(path, version, &[1, SCENE_VERSION])?;
+    let content: C = if version == SCENE_VERSION {
+        let scene: SceneFile<C> = decode(path, bytes)?;
+        check_id(scene.scene_id)?;
+        scene.content
+    } else {
+        let scene: SceneFile<serde_json::Value> = decode(path, bytes)?;
+        check_id(scene.scene_id)?;
+        C::migrate_v1(scene.content).map_err(|error| Error::invalid(path, error))?
+    };
+    content
         .validate()
         .map_err(|error| Error::invalid(path, error))?;
-    Ok(scene.content)
+    Ok(content)
 }
 
 fn load_scene<C: SceneContent>(path: &Path, id: Uuid, saved: Vec<u8>) -> Result<LoadedScene<C>> {
