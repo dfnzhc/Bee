@@ -1,10 +1,12 @@
-use super::{button, focused, selectable, status, Editor, FolderPicker, Level};
+use super::{
+    button, focused, selectable, status, Editor, FolderPicker, Level, AXIS_COLORS, TEXT_MUTED,
+};
 use crate::{
     directory::{read_directory, Entry},
     transform::{Field, TransformEdit},
 };
 use bee_scene::{InstanceId, Light, LightId};
-use egui::{Id, Key, ScrollArea, TextEdit, Ui};
+use egui::{Id, Key, RichText, ScrollArea, TextEdit, Ui};
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
@@ -90,15 +92,13 @@ impl Files {
         });
         if let Some(path) = &self.path {
             let path = path.display().to_string();
-            ui.add(
-                egui::Label::new(if self.external {
-                    format!("External: {path}")
-                } else {
-                    path.clone()
-                })
-                .truncate(),
-            )
-            .on_hover_text(path);
+            let text = if self.external {
+                format!("External: {path}")
+            } else {
+                path.clone()
+            };
+            ui.add(egui::Label::new(RichText::new(text).color(TEXT_MUTED)).truncate())
+                .on_hover_text(path);
         }
         if let Some(error) = &self.error {
             ui.label(status(Level::Error, error));
@@ -326,7 +326,7 @@ impl Editor {
                     }
                 }
                 None => {
-                    ui.label("No selection");
+                    ui.label(RichText::new("No selection").color(TEXT_MUTED));
                 }
             }
         });
@@ -372,7 +372,7 @@ impl Editor {
                         }
                     }
                     ui.horizontal(|ui| {
-                        ui.label(label);
+                        ui.label(RichText::new(label).strong().color(AXIS_COLORS[axis]));
                         let response = ui.add_enabled(
                             !preview,
                             TextEdit::singleline(&mut self.properties.fields[index])

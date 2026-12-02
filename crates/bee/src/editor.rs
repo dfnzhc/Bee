@@ -10,8 +10,12 @@ mod viewport;
 mod tests;
 
 use crate::picking::CanvasRegion;
-use egui::{Color32, Response, Stroke, StrokeKind, Ui, WidgetText};
-use egui_dock::{DockArea, DockState, NodeIndex, NodePath, TabViewer};
+use egui::{
+    epaint::Shadow,
+    style::{WidgetVisuals, Widgets},
+    Color32, CornerRadius, Frame, Response, Stroke, StrokeKind, Ui, WidgetText,
+};
+use egui_dock::{DockArea, DockState, NodeIndex, NodePath, TabInteractionStyle, TabViewer};
 use panels::{Console, Files, Properties, Selection};
 use session::{Dialog, NameAction, Recents, Session, Template};
 use std::path::{Path, PathBuf};
@@ -19,6 +23,28 @@ use uuid::Uuid;
 use viewport::Viewport;
 
 pub use native::run as run_native;
+
+pub(crate) const BG_GUTTER: Color32 = Color32::from_gray(18);
+pub(crate) const BG_RECESSED: Color32 = Color32::from_gray(22);
+pub(crate) const BG_CHROME: Color32 = Color32::from_gray(28);
+pub(crate) const BG_PANEL: Color32 = Color32::from_gray(38);
+pub(crate) const BG_ELEVATED: Color32 = Color32::from_gray(46);
+pub(crate) const BG_WIDGET: Color32 = Color32::from_gray(58);
+pub(crate) const BG_WIDGET_HOVER: Color32 = Color32::from_gray(72);
+pub(crate) const BORDER_SUBTLE: Color32 = Color32::from_gray(56);
+pub(crate) const BORDER_WIDGET: Color32 = Color32::from_gray(80);
+pub(crate) const TEXT_PRIMARY: Color32 = Color32::from_gray(226);
+pub(crate) const TEXT_STRONG: Color32 = Color32::from_gray(246);
+pub(crate) const TEXT_MUTED: Color32 = Color32::from_gray(158);
+pub(crate) const ACCENT_FILL: Color32 = Color32::from_rgb(47, 105, 181);
+pub(crate) const ACCENT_OPEN: Color32 = Color32::from_rgb(40, 84, 144);
+pub(crate) const ACCENT_STROKE: Color32 = Color32::from_rgb(112, 168, 240);
+pub(crate) const FOCUS_STROKE: Color32 = Color32::from_rgb(136, 194, 255);
+pub(crate) const AXIS_COLORS: [Color32; 3] = [
+    Color32::from_rgb(236, 102, 102),
+    Color32::from_rgb(108, 208, 128),
+    Color32::from_rgb(98, 164, 252),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
@@ -38,9 +64,9 @@ impl Level {
 
     fn color(self) -> Color32 {
         match self {
-            Self::Info => Color32::from_rgb(181, 203, 222),
-            Self::Warning => Color32::from_rgb(245, 193, 107),
-            Self::Error => Color32::from_rgb(249, 128, 131),
+            Self::Info => Color32::from_rgb(122, 190, 255),
+            Self::Warning => Color32::from_rgb(245, 186, 75),
+            Self::Error => Color32::from_rgb(244, 106, 106),
         }
     }
 }
@@ -189,15 +215,81 @@ impl Editor {
 
     pub fn theme(ctx: &egui::Context) {
         let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = Color32::from_gray(31);
-        visuals.window_fill = Color32::from_gray(35);
-        visuals.extreme_bg_color = Color32::from_gray(22);
-        visuals.faint_bg_color = Color32::from_gray(42);
-        visuals.selection.bg_fill = Color32::from_rgb(40, 79, 120);
-        visuals.selection.stroke.color = Color32::from_rgb(191, 224, 255);
+        let radius = CornerRadius::same(3);
+        let window_radius = CornerRadius::same(4);
+        visuals.panel_fill = BG_CHROME;
+        visuals.window_fill = BG_ELEVATED;
+        visuals.window_stroke = Stroke::new(1.0, BORDER_WIDGET);
+        visuals.window_corner_radius = window_radius;
+        visuals.menu_corner_radius = window_radius;
+        visuals.window_shadow = Shadow {
+            offset: [0, 6],
+            blur: 16,
+            spread: 0,
+            color: Color32::from_black_alpha(128),
+        };
+        visuals.popup_shadow = Shadow {
+            offset: [0, 4],
+            blur: 12,
+            spread: 0,
+            color: Color32::from_black_alpha(112),
+        };
+        visuals.extreme_bg_color = BG_RECESSED;
+        visuals.text_edit_bg_color = Some(BG_RECESSED);
+        visuals.code_bg_color = BG_RECESSED;
+        visuals.faint_bg_color = BG_ELEVATED;
+        visuals.weak_text_color = Some(TEXT_MUTED);
+        visuals.hyperlink_color = Color32::from_rgb(104, 172, 255);
+        visuals.text_cursor.stroke = Stroke::new(1.5, FOCUS_STROKE);
+        visuals.widgets = Widgets {
+            noninteractive: WidgetVisuals {
+                weak_bg_fill: BG_PANEL,
+                bg_fill: BG_PANEL,
+                bg_stroke: Stroke::new(1.0, BORDER_SUBTLE),
+                fg_stroke: Stroke::new(1.0, TEXT_PRIMARY),
+                corner_radius: radius,
+                expansion: 0.0,
+            },
+            inactive: WidgetVisuals {
+                weak_bg_fill: BG_WIDGET,
+                bg_fill: BG_RECESSED,
+                bg_stroke: Stroke::new(1.0, BORDER_WIDGET),
+                fg_stroke: Stroke::new(1.0, TEXT_PRIMARY),
+                corner_radius: radius,
+                expansion: 0.0,
+            },
+            hovered: WidgetVisuals {
+                weak_bg_fill: BG_WIDGET_HOVER,
+                bg_fill: BG_CHROME,
+                bg_stroke: Stroke::new(1.0, ACCENT_STROKE),
+                fg_stroke: Stroke::new(1.5, TEXT_STRONG),
+                corner_radius: radius,
+                expansion: 0.0,
+            },
+            active: WidgetVisuals {
+                weak_bg_fill: ACCENT_FILL,
+                bg_fill: ACCENT_FILL,
+                bg_stroke: Stroke::new(1.0, FOCUS_STROKE),
+                fg_stroke: Stroke::new(1.5, Color32::WHITE),
+                corner_radius: radius,
+                expansion: 0.0,
+            },
+            open: WidgetVisuals {
+                weak_bg_fill: ACCENT_OPEN,
+                bg_fill: BG_PANEL,
+                bg_stroke: Stroke::new(1.0, ACCENT_STROKE),
+                fg_stroke: Stroke::new(1.0, Color32::WHITE),
+                corner_radius: radius,
+                expansion: 0.0,
+            },
+        };
+        visuals.selection.bg_fill = ACCENT_FILL;
+        visuals.selection.stroke = Stroke::new(1.0, Color32::from_rgb(245, 249, 255));
         visuals.warn_fg_color = Level::Warning.color();
         visuals.error_fg_color = Level::Error.color();
-        ctx.set_visuals(visuals);
+        // 锁定深色主题，避免宿主系统的浅色偏好覆盖工作台色板。
+        ctx.set_theme(egui::Theme::Dark);
+        ctx.set_visuals_of(egui::Theme::Dark, visuals);
     }
 
     pub fn update(&mut self, ui: &mut Ui) -> Option<CanvasRegion> {
@@ -242,7 +334,7 @@ impl Editor {
                 });
             });
             let mut dock = std::mem::replace(&mut self.layout.dock, DockState::new(Vec::new()));
-            let style = egui_dock::Style::from_egui(ui.style());
+            let style = dock_style(ui.style());
             DockArea::new(&mut dock)
                 .id(egui::Id::unique("bee-dock"))
                 .style(style)
@@ -310,46 +402,51 @@ impl Editor {
     }
 
     fn landing(&mut self, ui: &mut Ui) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.set_max_width(720.0);
-            ui.add_space(24.0);
-            ui.heading("Projects");
-            ui.horizontal(|ui| {
-                if button(ui, "New Project...").clicked() {
-                    self.new_project_dialog(None);
+        egui::CentralPanel::default()
+            .frame(Frame::central_panel(ui.style()).fill(BG_PANEL))
+            .show(ui, |ui| {
+                ui.set_max_width(720.0);
+                ui.add_space(24.0);
+                ui.heading("Projects");
+                ui.horizontal(|ui| {
+                    if button(ui, "New Project...").clicked() {
+                        self.new_project_dialog(None);
+                    }
+                    if button(ui, "Open Project...").clicked() {
+                        self.pick_project(None);
+                    }
+                });
+                if let Some((level, message)) = &self.notice {
+                    ui.label(status(*level, message));
                 }
-                if button(ui, "Open Project...").clicked() {
-                    self.pick_project(None);
-                }
-            });
-            if let Some((level, message)) = &self.notice {
-                ui.label(status(*level, message));
-            }
-            ui.separator();
-            ui.strong("Recent Projects");
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                for recent in self.recents.items.clone() {
-                    ui.push_id(recent.id, |ui| {
-                        ui.horizontal(|ui| {
-                            if button(ui, &recent.name).clicked() {
-                                let result =
-                                    self.open_project(recent.directory.clone(), Some(recent.id));
-                                self.report(result);
-                            }
-                            if button(ui, "Locate...").clicked() {
-                                self.pick_project(Some(recent.id));
-                            }
-                            if button(ui, "Remove").clicked() {
-                                let result = self.recents.remove(recent.id);
-                                self.report(result);
-                            }
+                ui.separator();
+                ui.strong("Recent Projects");
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for recent in self.recents.items.clone() {
+                        ui.push_id(recent.id, |ui| {
+                            ui.horizontal(|ui| {
+                                if button(ui, &recent.name).clicked() {
+                                    let result = self
+                                        .open_project(recent.directory.clone(), Some(recent.id));
+                                    self.report(result);
+                                }
+                                if button(ui, "Locate...").clicked() {
+                                    self.pick_project(Some(recent.id));
+                                }
+                                if button(ui, "Remove").clicked() {
+                                    let result = self.recents.remove(recent.id);
+                                    self.report(result);
+                                }
+                            });
+                            ui.label(
+                                egui::RichText::new(recent.directory.display().to_string())
+                                    .color(TEXT_MUTED),
+                            );
+                            ui.separator();
                         });
-                        ui.label(recent.directory.display().to_string());
-                        ui.separator();
-                    });
-                }
+                    }
+                });
             });
-        });
     }
 
     fn pick_project(&mut self, expected: Option<Uuid>) {
@@ -514,6 +611,41 @@ impl TabViewer for Viewer<'_> {
     }
 }
 
+fn dock_style(egui_style: &egui::Style) -> egui_dock::Style {
+    let mut style = egui_dock::Style::from_egui(egui_style);
+    let tab_radius = CornerRadius {
+        nw: 4,
+        ne: 4,
+        sw: 0,
+        se: 0,
+    };
+    style.separator.width = 2.0;
+    style.separator.color_idle = BG_GUTTER;
+    style.separator.color_hovered = ACCENT_STROKE;
+    style.separator.color_dragged = FOCUS_STROKE;
+    style.tab_bar.bg_fill = BG_RECESSED;
+    style.tab_bar.hline_color = BORDER_SUBTLE;
+    style.tab_bar.corner_radius = CornerRadius::ZERO;
+    style.tab.spacing = 2.0;
+    style.tab.tab_body.bg_fill = BG_PANEL;
+    style.tab.tab_body.stroke = Stroke::new(1.0, BORDER_SUBTLE);
+    style.tab.tab_body.corner_radius = CornerRadius::ZERO;
+    let tab = |bg_fill, text_color, outline_color| TabInteractionStyle {
+        bg_fill,
+        text_color,
+        outline_color,
+        corner_radius: tab_radius,
+    };
+    style.tab.active = tab(BG_PANEL, TEXT_STRONG, BORDER_SUBTLE);
+    style.tab.focused = tab(BG_ELEVATED, Color32::WHITE, ACCENT_STROKE);
+    style.tab.inactive = tab(BG_CHROME, TEXT_MUTED, BG_GUTTER);
+    style.tab.hovered = tab(BG_ELEVATED, TEXT_STRONG, BORDER_WIDGET);
+    style.tab.active_with_kb_focus = tab(BG_PANEL, Color32::WHITE, FOCUS_STROKE);
+    style.tab.focused_with_kb_focus = tab(BG_ELEVATED, Color32::WHITE, FOCUS_STROKE);
+    style.tab.inactive_with_kb_focus = tab(BG_CHROME, TEXT_STRONG, FOCUS_STROKE);
+    style
+}
+
 fn status(level: Level, message: &str) -> egui::RichText {
     egui::RichText::new(format!("{}: {message}", level.label())).color(level.color())
 }
@@ -522,8 +654,8 @@ fn focused(ui: &Ui, response: Response) -> Response {
     if response.has_focus() {
         ui.painter().rect_stroke(
             response.rect,
-            4.0,
-            Stroke::new(1.5, Color32::from_rgb(153, 210, 255)),
+            3.0,
+            Stroke::new(1.5, FOCUS_STROKE),
             StrokeKind::Inside,
         );
     }

@@ -302,3 +302,33 @@ fn property_input_cancels_and_commits_without_changing_gizmo_tool() {
     assert_ne!(x, original_x);
     assert!(editor.dirty());
 }
+
+#[test]
+fn studio_dark_theme_resists_host_light_mode_and_preserves_contrast() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut editor = project(dir.path());
+    editor.layout.show(Panel::Flow, false);
+    let ctx = Context::default();
+    Editor::theme(&ctx);
+    let mut output = ctx.run_ui(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960.0, 640.0))),
+            system_theme: Some(egui::Theme::Light),
+            ..Default::default()
+        },
+        |ui| {
+            editor.update(ui);
+        },
+    );
+    output.textures_delta.clear();
+    assert_eq!(ctx.theme(), egui::Theme::Dark);
+    let visuals = ctx.global_style().visuals.clone();
+    assert!(visuals.dark_mode);
+    assert!(BG_GUTTER.r() < BG_RECESSED.r());
+    assert!(BG_RECESSED.r() < BG_CHROME.r());
+    assert!(BG_CHROME.r() < BG_PANEL.r());
+    assert!(BG_PANEL.r() < BG_ELEVATED.r());
+    assert!(BG_ELEVATED.r() < BG_WIDGET.r());
+    assert!(visuals.text_color().r() >= 210);
+    assert!(visuals.widgets.inactive.bg_stroke.width >= 1.0);
+}

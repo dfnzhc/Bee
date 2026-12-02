@@ -1,8 +1,11 @@
-use super::{button, command, status, Editor, Level};
+use super::{
+    button, command, status, Editor, Level, BG_ELEVATED, BG_GUTTER, BG_RECESSED, BORDER_SUBTLE,
+    BORDER_WIDGET, TEXT_STRONG,
+};
 use bee_renderer::{Edge, ModuleGraph, ModuleKind, ModuleParams, NodeId, PortDesc, PortType};
-use egui::{pos2, Color32, Pos2, Ui};
+use egui::{epaint::Shadow, pos2, Color32, CornerRadius, Frame, Margin, Pos2, Stroke, Ui};
 use egui_snarl::{
-    ui::{PinInfo, SnarlPin, SnarlViewer, SnarlWidget},
+    ui::{PinInfo, PinPlacement, SnarlPin, SnarlStyle, SnarlViewer, SnarlWidget},
     InPin, InPinId, NodeId as CanvasId, OutPin, OutPinId, Snarl,
 };
 use std::collections::BTreeMap;
@@ -173,7 +176,10 @@ impl Editor {
             session.project.root(),
             session.content.saved.id(),
         ));
-        SnarlWidget::new().id(id).show(canvas, &mut viewer, ui);
+        SnarlWidget::new()
+            .id(id)
+            .style(snarl_style())
+            .show(canvas, &mut viewer, ui);
         for (pos, node) in canvas.nodes_pos() {
             if before.get(&node.id).is_some_and(|old| *old != pos) {
                 graph.node_mut(node.id).unwrap().position = Some([pos.x, pos.y]);
@@ -199,12 +205,45 @@ impl Viewer<'_> {
     }
 }
 
+fn snarl_style() -> SnarlStyle {
+    let node_frame = Frame {
+        inner_margin: Margin::same(6),
+        outer_margin: Margin::ZERO,
+        corner_radius: CornerRadius::same(4),
+        shadow: Shadow {
+            offset: [0, 4],
+            blur: 10,
+            spread: 0,
+            color: Color32::from_black_alpha(110),
+        },
+        fill: BG_ELEVATED,
+        stroke: Stroke::new(1.0, BORDER_WIDGET),
+    };
+    SnarlStyle {
+        node_frame: Some(node_frame),
+        bg_frame: Some(Frame {
+            inner_margin: Margin::ZERO,
+            outer_margin: Margin::ZERO,
+            corner_radius: CornerRadius::ZERO,
+            shadow: Shadow::NONE,
+            fill: BG_RECESSED,
+            stroke: Stroke::new(1.0, BORDER_SUBTLE),
+        }),
+        bg_pattern_stroke: Some(Stroke::new(1.0, Color32::from_gray(34))),
+        pin_placement: Some(PinPlacement::Edge),
+        pin_size: Some(8.0),
+        pin_stroke: Some(Stroke::new(1.0, BG_GUTTER)),
+        wire_width: Some(2.2),
+        ..SnarlStyle::new()
+    }
+}
+
 fn show_pin(ui: &mut Ui, pin: &Pin) -> PinInfo {
     let color = match pin.kind {
-        Some(PortType::LinearSceneColor) => Color32::from_rgb(113, 193, 253),
-        Some(PortType::DisplayColor) => Color32::from_rgb(142, 221, 184),
-        Some(PortType::Depth) => Color32::from_rgb(225, 177, 126),
-        Some(_) => Color32::LIGHT_GRAY,
+        Some(PortType::LinearSceneColor) => Color32::from_rgb(92, 178, 255),
+        Some(PortType::DisplayColor) => Color32::from_rgb(98, 214, 156),
+        Some(PortType::Depth) => Color32::from_rgb(235, 172, 96),
+        Some(_) => Color32::from_gray(196),
         None => Level::Error.color(),
     };
     ui.label(&pin.name);
@@ -229,6 +268,52 @@ impl SnarlViewer<Node> for Viewer<'_> {
             .unwrap()
             .1;
         format!("{label} #{}", node.id.0)
+    }
+
+    fn header_frame(
+        &mut self,
+        default: Frame,
+        node: CanvasId,
+        _: &[InPin],
+        _: &[OutPin],
+        canvas: &Snarl<Node>,
+    ) -> Frame {
+        let fill = match self.0.node(canvas[node].id).unwrap().kind {
+            ModuleKind::Rasterization => Color32::from_rgb(43, 82, 128),
+            ModuleKind::PathTracing => Color32::from_rgb(38, 92, 98),
+            ModuleKind::ToneMapping => Color32::from_rgb(84, 62, 108),
+            ModuleKind::Output => Color32::from_rgb(108, 52, 58),
+            ModuleKind::Custom(_) => Color32::from_gray(64),
+        };
+        let collapsed = canvas.get_node_info(node).is_some_and(|info| !info.open);
+        default
+            .fill(fill)
+            .shadow(Shadow::NONE)
+            .corner_radius(if collapsed {
+                CornerRadius::same(4)
+            } else {
+                CornerRadius {
+                    nw: 4,
+                    ne: 4,
+                    sw: 0,
+                    se: 0,
+                }
+            })
+    }
+
+    fn show_header(
+        &mut self,
+        node: CanvasId,
+        _: &[InPin],
+        _: &[OutPin],
+        ui: &mut Ui,
+        canvas: &mut Canvas,
+    ) {
+        ui.label(
+            egui::RichText::new(self.title(&canvas[node]))
+                .strong()
+                .color(TEXT_STRONG),
+        );
     }
 
     fn inputs(&mut self, node: &Node) -> usize {

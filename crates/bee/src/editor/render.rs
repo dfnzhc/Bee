@@ -195,7 +195,7 @@ impl<D: Device + 'static> WorkbenchRenderer<D> {
                 executor.device_mut(),
                 &mut graph,
                 display,
-                LoadOp::Clear([0.013, 0.013, 0.013, 1.0]),
+                LoadOp::Clear([0.006, 0.006, 0.006, 1.0]),
                 options.frame_slot,
                 UiFrame {
                     extent,

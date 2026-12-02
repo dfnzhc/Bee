@@ -1,7 +1,7 @@
 use crate::picking::CanvasRegion;
 use crate::transform::{TransformEdit, AXES};
-use egui::{vec2, Align2, Color32, FontId, InputState, Key, Painter, Pos2, Shape, Stroke, Vec2};
 use bee_scene::{Camera, Error, InstanceId, Point3, Result, Scene, Transform3, Vector3};
+use egui::{vec2, Align2, Color32, FontId, InputState, Key, Painter, Pos2, Shape, Stroke, Vec2};
 
 const AXIS_LENGTH: f32 = 58.0;
 const RING_RADIUS: f32 = 47.0;
@@ -178,14 +178,9 @@ impl Gizmo {
         let hover = cursor.and_then(|cursor| self.hit(cursor));
         for handle in &self.handles {
             let (label, mut color) = match handle.id {
-                HandleId::Axis(index) => (
-                    ["X", "Y", "Z"][index],
-                    [
-                        Color32::from_rgb(244, 120, 120),
-                        Color32::from_rgb(114, 217, 135),
-                        Color32::from_rgb(107, 166, 255),
-                    ][index],
-                ),
+                HandleId::Axis(index) => {
+                    (["X", "Y", "Z"][index], crate::editor::AXIS_COLORS[index])
+                }
                 HandleId::Uniform => ("All", Color32::from_rgb(247, 223, 157)),
             };
             if !handle.enabled {

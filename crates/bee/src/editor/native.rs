@@ -73,6 +73,7 @@ impl Workbench {
             event_loop.create_window(
                 Window::default_attributes()
                     .with_title("Bee")
+                    .with_theme(Some(winit::window::Theme::Dark))
                     .with_inner_size(LogicalSize::new(1200, 800))
                     .with_min_inner_size(LogicalSize::new(780, 440)),
             )?,
@@ -133,7 +134,7 @@ impl Workbench {
             egui::ViewportId::ROOT,
             window.as_ref(),
             Some(window.scale_factor() as f32),
-            window.theme(),
+            Some(winit::window::Theme::Dark),
             None,
         );
         let now = Instant::now();

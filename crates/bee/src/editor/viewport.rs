@@ -1,4 +1,4 @@
-use super::{flow, focused, selectable, status, Editor, Level, Selection};
+use super::{flow, focused, selectable, status, Editor, Level, Selection, BG_GUTTER};
 use crate::{
     gizmo::{Drag, DragStatus, Gizmo, Tool},
     picking::CanvasRegion,
@@ -77,7 +77,7 @@ impl Editor {
         self.viewport.region = region;
         let Some(region) = region else { return };
         let painter = ui.painter().with_clip_rect(region.visible());
-        painter.rect_filled(bounds, 0.0, Color32::from_gray(17));
+        painter.rect_filled(bounds, 0.0, BG_GUTTER);
         if let Some(error) = &self.viewport.error {
             ui.scope_builder(
                 egui::UiBuilder::new().max_rect(region.visible().shrink(8.0)),
