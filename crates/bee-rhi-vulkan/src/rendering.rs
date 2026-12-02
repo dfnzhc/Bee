@@ -81,7 +81,7 @@ fn counts(range: Range<u32>) -> Result<(u32, u32)> {
 
 impl VulkanEncoder<'_> {
     pub fn begin_rendering(&mut self, info: &RenderingInfo<'_>) -> Result<()> {
-        if self.rendering
+        if self.render_area.is_some()
             || self.queue != QueueType::Graphics
             || info.colors.len() > self.device.properties.limits.max_color_attachments as usize
         {
@@ -183,18 +183,28 @@ impl VulkanEncoder<'_> {
                 .cmd_set_viewport(self.command, 0, &[viewport]);
             self.device.raw.cmd_set_scissor(self.command, 0, &[area]);
         }
-        self.rendering = true;
+        self.render_area = Some(info.area);
+        Ok(())
+    }
+
+    pub fn set_scissor(&mut self, scissor: Rect) -> Result<()> {
+        if !self.render_area.is_some_and(|area| area.contains(scissor)) {
+            return Err(Error::Invalid(
+                "scissor must be non-empty and inside the current render area".into(),
+            ));
+        }
+        let native = rect(scissor)?;
+        unsafe { self.device.raw.cmd_set_scissor(self.command, 0, &[native]) };
         Ok(())
     }
 
     pub fn end_rendering(&mut self) -> Result<()> {
-        if !self.rendering {
+        if self.render_area.take().is_none() {
             return Err(Error::Invalid(
                 "no dynamic rendering instance is active".into(),
             ));
         }
         unsafe { self.device.raw.cmd_end_rendering(self.command) };
-        self.rendering = false;
         Ok(())
     }
 
@@ -239,7 +249,8 @@ impl VulkanEncoder<'_> {
         let pipeline = self
             .pipeline
             .and_then(|id| self.device.retirement.pipelines.get(id).ok());
-        if !pipeline.is_some_and(|pipeline| pipeline.point == point) || self.rendering != rendering
+        if !pipeline.is_some_and(|pipeline| pipeline.point == point)
+            || self.render_area.is_some() != rendering
         {
             return Err(Error::Invalid(
                 "command requires a compatible pipeline and rendering state".into(),
@@ -564,7 +575,7 @@ mod tests {
                 fragment: graphics_shaders[1].code(),
                 colors: &[ColorTarget {
                     format: Format::Rgba8Unorm,
-                    alpha_blend: true,
+                    blend: BlendMode::Premultiplied,
                 }],
                 depth: None,
                 cull_mode: CullMode::default(),
@@ -713,7 +724,7 @@ mod tests {
             .into_iter()
             .flat_map(u32::to_le_bytes)
             .collect::<Vec<_>>();
-        let index_and_pixel = [0, 1, 2, u32::from_le_bytes([0, 255, 0, 255])]
+        let index_and_pixel = [0, 1, 2, u32::from_le_bytes([0, 64, 0, 128])]
             .into_iter()
             .flat_map(u32::to_le_bytes)
             .collect::<Vec<_>>();
@@ -777,6 +788,7 @@ mod tests {
                     .write_timestamp(timestamps, 0, PipelineStage::ALL_COMMANDS)
                     .unwrap();
             }
+            assert!(matches!(commands.set_scissor(area), Err(Error::Invalid(_))));
             commands
                 .begin_rendering(&RenderingInfo {
                     area,
@@ -784,7 +796,7 @@ mod tests {
                         texture: output,
                         ops: AttachmentOps {
                             load: if frame == 0 {
-                                LoadOp::Clear([0.0; 4])
+                                LoadOp::Clear([0.25, 0.0, 0.5, 1.0])
                             } else {
                                 LoadOp::Load
                             },
@@ -799,7 +811,22 @@ mod tests {
                 .bind_index_buffer(index_slice, IndexFormat::Uint32)
                 .unwrap();
             commands.push_constants(0, &constants).unwrap();
-            commands.draw_indexed(0..3, 0, 0..1).unwrap();
+            assert!(matches!(
+                commands.set_scissor(Rect {
+                    origin: [3, 0],
+                    extent: [2, 1],
+                }),
+                Err(Error::Invalid(_))
+            ));
+            for origin in [[0, 0], [1, 1]] {
+                commands
+                    .set_scissor(Rect {
+                        origin,
+                        extent: [2, 2],
+                    })
+                    .unwrap();
+                commands.draw_indexed(0..3, 0, 0..1).unwrap();
+            }
             commands.end_rendering().unwrap();
             if frame == 3 {
                 commands
@@ -881,12 +908,22 @@ mod tests {
             )
         }
         .unwrap();
-        assert!(
-            result
-                .chunks_exact(4)
-                .all(|pixel| pixel == [0, 255, 0, 255]),
-            "{result:?}"
-        );
+        for (index, pixel) in result.chunks_exact(4).enumerate() {
+            let (x, y) = (index % 4, index / 4);
+            let draws = 4 * (i32::from(x < 2 && y < 2)
+                + i32::from((1..3).contains(&x) && (1..3).contains(&y)));
+            let background = (127.0_f32 / 255.0).powi(draws);
+            let expected = [
+                (64.0 * background).round() as u8,
+                (127.5 * (1.0 - background)).round() as u8,
+                (128.0 * background).round() as u8,
+                255,
+            ];
+            assert!(
+                pixel.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= 1),
+                "pixel ({x}, {y}) is {pixel:?}, expected {expected:?}"
+            );
+        }
         drop(device);
         assert_eq!(log.error_count(), 0, "{:?}", log.messages());
     }

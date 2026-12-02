@@ -83,6 +83,7 @@ impl CommandEncoder for VulkanEncoder<'_> {
         fn copy_buffer_to_texture(self: &mut Self, src: BufferId, dst: TextureId, copy: BufferTextureCopy) -> Result<()>;
         fn copy_texture_to_buffer(self: &mut Self, src: TextureId, dst: BufferId, copy: BufferTextureCopy) -> Result<()>;
         fn begin_rendering(self: &mut Self, info: &RenderingInfo<'_>) -> Result<()>;
+        fn set_scissor(self: &mut Self, rect: Rect) -> Result<()>;
         fn end_rendering(self: &mut Self) -> Result<()>;
         fn bind_pipeline(self: &mut Self, pipeline: PipelineId) -> Result<()>;
         fn push_constants(self: &mut Self, offset: u32, bytes: &[u8]) -> Result<()>;

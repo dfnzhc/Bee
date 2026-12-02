@@ -7,7 +7,11 @@ use crate::{
     CompiledPlan, Error, GraphBuilder, GraphCompiler, Result,
 };
 use bee_rhi::*;
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    ops::{Deref, DerefMut},
+    time::Duration,
+};
 
 #[derive(Clone, Copy, Default)]
 pub struct ExecuteOptions<'a> {
@@ -304,9 +308,34 @@ impl Slot {
     }
 }
 
-/// 执行器借用一个 RHI 设备，并持有其帧槽池、历史资源和 GPU 剖析对象。
+enum ExecutorDevice<'a, D> {
+    Borrowed(&'a mut D),
+    Owned(Box<D>),
+}
+
+impl<D> Deref for ExecutorDevice<'_, D> {
+    type Target = D;
+
+    fn deref(&self) -> &D {
+        match self {
+            Self::Borrowed(device) => device,
+            Self::Owned(device) => device,
+        }
+    }
+}
+
+impl<D> DerefMut for ExecutorDevice<'_, D> {
+    fn deref_mut(&mut self) -> &mut D {
+        match self {
+            Self::Borrowed(device) => device,
+            Self::Owned(device) => device,
+        }
+    }
+}
+
+/// 执行器持有帧槽池、历史资源和 GPU 剖析对象，可借用或持有设备。
 pub struct GraphExecutor<'a, D: Device> {
-    device: &'a mut D,
+    device: ExecutorDevice<'a, D>,
     compiler: GraphCompiler,
     slots: HashMap<u32, Slot>,
     history: HistoryPool,
@@ -316,6 +345,14 @@ pub struct GraphExecutor<'a, D: Device> {
 
 impl<'a, D: Device> GraphExecutor<'a, D> {
     pub fn new(device: &'a mut D) -> Self {
+        Self::with_device(ExecutorDevice::Borrowed(device))
+    }
+
+    pub fn from_device(device: D) -> Self {
+        Self::with_device(ExecutorDevice::Owned(Box::new(device)))
+    }
+
+    fn with_device(device: ExecutorDevice<'a, D>) -> Self {
         Self {
             device,
             compiler: GraphCompiler::default(),
@@ -327,11 +364,11 @@ impl<'a, D: Device> GraphExecutor<'a, D> {
     }
 
     pub fn device(&self) -> &D {
-        self.device
+        &self.device
     }
 
     pub fn device_mut(&mut self) -> &mut D {
-        self.device
+        &mut self.device
     }
 
     pub fn compilation_count(&self) -> usize {
@@ -537,9 +574,9 @@ impl<'a, D: Device> GraphExecutor<'a, D> {
     }
 
     fn clear(&mut self) -> Result<()> {
-        let mut status = self.history.clear(self.device);
+        let mut status = self.history.clear(&mut *self.device);
         for (_, mut slot) in self.slots.drain() {
-            status = status.and(slot.pool.clear(self.device));
+            status = status.and(slot.pool.clear(&mut *self.device));
             if let Some((query, _)) = slot.queries {
                 status = status.and(self.device.destroy_query_pool(query).map_err(Error::from));
             }

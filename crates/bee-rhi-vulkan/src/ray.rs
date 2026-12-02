@@ -614,7 +614,7 @@ impl VulkanEncoder<'_> {
         update: bool,
     ) -> Result<()> {
         let ray = self.device.rays()?;
-        if self.rendering
+        if self.render_area.is_some()
             || self.queue == QueueType::Transfer
             || (update
                 && !info

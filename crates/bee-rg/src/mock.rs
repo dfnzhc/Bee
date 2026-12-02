@@ -15,6 +15,8 @@ pub enum Event {
     Begin(QueueType, u32),
     Barriers(Vec<MemoryBarrier>, Vec<BufferBarrier>, Vec<TextureBarrier>),
     Constants(u32, Vec<u8>),
+    Scissor(Rect),
+    DrawIndexed(Range<u32>, i32, Range<u32>),
     Dispatch([u32; 3]),
     ResetQueries(QueryPoolId, Range<u32>),
     Timestamp(QueryPoolId, u32, PipelineStage),
@@ -245,6 +247,7 @@ impl Device for MockDevice {
             device: self,
             queue,
             slot,
+            render_area: None,
         })
     }
 
@@ -313,6 +316,7 @@ pub struct MockEncoder<'a> {
     device: &'a mut MockDevice,
     queue: QueueType,
     slot: u32,
+    render_area: Option<Rect>,
 }
 
 impl MockEncoder<'_> {
@@ -401,10 +405,21 @@ impl CommandEncoder for MockEncoder<'_> {
     ) -> Result<()> {
         Ok(())
     }
-    fn begin_rendering(&mut self, _: &RenderingInfo<'_>) -> Result<()> {
+    fn begin_rendering(&mut self, info: &RenderingInfo<'_>) -> Result<()> {
+        self.render_area = Some(info.area);
+        Ok(())
+    }
+    fn set_scissor(&mut self, rect: Rect) -> Result<()> {
+        if !self.render_area.is_some_and(|area| area.contains(rect)) {
+            return Err(Error::Invalid(
+                "scissor must be non-empty and inside the current render area".into(),
+            ));
+        }
+        self.device.events.push(Event::Scissor(rect));
         Ok(())
     }
     fn end_rendering(&mut self) -> Result<()> {
+        self.render_area = None;
         Ok(())
     }
     fn bind_pipeline(&mut self, _: PipelineId) -> Result<()> {
@@ -416,7 +431,10 @@ impl CommandEncoder for MockEncoder<'_> {
     fn draw(&mut self, _: Range<u32>, _: Range<u32>) -> Result<()> {
         Ok(())
     }
-    fn draw_indexed(&mut self, _: Range<u32>, _: i32, _: Range<u32>) -> Result<()> {
+    fn draw_indexed(&mut self, indices: Range<u32>, base: i32, instances: Range<u32>) -> Result<()> {
+        self.device
+            .events
+            .push(Event::DrawIndexed(indices, base, instances));
         Ok(())
     }
     fn build_blas(&mut self, _: BlasId, _: &BlasDesc<'_>, _: BufferSlice) -> Result<()> {

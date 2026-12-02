@@ -56,10 +56,17 @@ pub struct DepthState {
     pub write: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BlendMode {
+    None,
+    Alpha,
+    Premultiplied,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ColorTarget {
     pub format: Format,
-    pub alpha_blend: bool,
+    pub blend: BlendMode,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

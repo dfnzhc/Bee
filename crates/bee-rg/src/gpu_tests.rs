@@ -69,7 +69,7 @@ impl Pipelines {
                     fragment: shaders[1].code(),
                     colors: &[ColorTarget {
                         format: Format::Rgba8Unorm,
-                        alpha_blend: false,
+                        blend: BlendMode::None,
                     }],
                     depth: None,
                     cull_mode: CullMode::default(),

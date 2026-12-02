@@ -101,10 +101,22 @@ pub struct DepthStencilAttachment {
     pub read_only: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Rect {
     pub origin: [u32; 2],
     pub extent: [u32; 2],
+}
+
+impl Rect {
+    /// 判断非空子矩形是否完全位于此区域内。
+    pub fn contains(self, rect: Self) -> bool {
+        (0..2).all(|axis| {
+            let Some(offset) = rect.origin[axis].checked_sub(self.origin[axis]) else {
+                return false;
+            };
+            rect.extent[axis] > 0 && rect.extent[axis] <= self.extent[axis].saturating_sub(offset)
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -147,6 +159,8 @@ pub trait CommandEncoder: Sized {
         copy: BufferTextureCopy,
     ) -> Result<()>;
     fn begin_rendering(&mut self, info: &RenderingInfo<'_>) -> Result<()>;
+    /// 在当前渲染区域内设置非空裁剪矩形，仅影响后续绘制。
+    fn set_scissor(&mut self, rect: Rect) -> Result<()>;
     fn end_rendering(&mut self) -> Result<()>;
     fn bind_pipeline(&mut self, pipeline: PipelineId) -> Result<()>;
     fn push_constants(&mut self, offset: u32, bytes: &[u8]) -> Result<()>;

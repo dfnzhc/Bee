@@ -115,6 +115,7 @@ enum Command {
     CopyToTexture(BufferId, TextureId, BufferTextureCopy),
     CopyFromTexture(TextureId, BufferId, BufferTextureCopy),
     BeginRendering(Rect, Vec<ColorAttachment>, Option<DepthStencilAttachment>),
+    Scissor(Rect),
     EndRendering,
     Pipeline(PipelineId),
     Constants(u32, Range<usize>),
@@ -134,6 +135,7 @@ enum Command {
 pub struct PassEncoder {
     commands: Vec<Command>,
     bytes: Vec<u8>,
+    render_area: Option<Rect>,
 }
 
 impl PassEncoder {
@@ -155,6 +157,7 @@ impl PassEncoder {
                         depth_stencil,
                     })?
                 }
+                Command::Scissor(rect) => encoder.set_scissor(rect)?,
                 Command::EndRendering => encoder.end_rendering()?,
                 Command::Pipeline(pipeline) => encoder.bind_pipeline(pipeline)?,
                 Command::Constants(offset, bytes) => {
@@ -228,13 +231,23 @@ impl CommandEncoder for PassEncoder {
         self.push(Command::CopyFromTexture(src, dst, copy))
     }
     fn begin_rendering(&mut self, info: &RenderingInfo<'_>) -> bee_rhi::Result<()> {
+        self.render_area = Some(info.area);
         self.push(Command::BeginRendering(
             info.area,
             info.colors.to_vec(),
             info.depth_stencil,
         ))
     }
+    fn set_scissor(&mut self, rect: Rect) -> bee_rhi::Result<()> {
+        if !self.render_area.is_some_and(|area| area.contains(rect)) {
+            return Err(bee_rhi::Error::Invalid(
+                "scissor must be non-empty and inside the current render area".into(),
+            ));
+        }
+        self.push(Command::Scissor(rect))
+    }
     fn end_rendering(&mut self) -> bee_rhi::Result<()> {
+        self.render_area = None;
         self.push(Command::EndRendering)
     }
     fn bind_pipeline(&mut self, pipeline: PipelineId) -> bee_rhi::Result<()> {
@@ -431,6 +444,64 @@ mod tests {
         sync::atomic::AtomicBool,
         time::{Duration, Instant},
     };
+
+    #[test]
+    fn scissors_replay_in_draw_order_and_stay_within_the_render_area() {
+        let mut pass = PassEncoder::default();
+        let area = Rect {
+            origin: [4, 5],
+            extent: [3, 3],
+        };
+        let scissors = [
+            Rect {
+                origin: [4, 5],
+                extent: [1, 1],
+            },
+            Rect {
+                origin: [5, 6],
+                extent: [2, 2],
+            },
+        ];
+        assert!(pass.set_scissor(area).is_err());
+        pass.begin_rendering(&RenderingInfo {
+            area,
+            colors: &[],
+            depth_stencil: None,
+        })
+        .unwrap();
+        for invalid in [
+            Rect { origin: [3, 5], ..area },
+            Rect { extent: [0, 1], ..area },
+            Rect { extent: [u32::MAX, 1], ..area },
+        ] {
+            assert!(pass.set_scissor(invalid).is_err());
+        }
+        for (index, rect) in scissors.into_iter().enumerate() {
+            pass.push_constants(0, &[index as u8]).unwrap();
+            pass.set_scissor(rect).unwrap();
+            pass.draw_indexed(0..3, index as i32, 0..1).unwrap();
+        }
+        pass.end_rendering().unwrap();
+        assert!(pass.set_scissor(area).is_err());
+
+        let mut device = MockDevice::new(false);
+        let mut encoder = unsafe { device.begin_commands(QueueType::Graphics, 0) }.unwrap();
+        pass.replay(&mut encoder).unwrap();
+        encoder.submit(&SubmitInfo::default()).unwrap();
+        assert!(matches!(
+            device.events.as_slice(),
+            [
+                Event::Begin(_, _),
+                Event::Constants(0, first),
+                Event::Scissor(a),
+                Event::DrawIndexed(_, 0, _),
+                Event::Constants(0, second),
+                Event::Scissor(b),
+                Event::DrawIndexed(_, 1, _),
+                Event::Submit { .. }
+            ] if first == &[0] && second == &[1] && [*a, *b] == scissors
+        ));
+    }
 
     #[test]
     fn independent_passes_record_concurrently_and_replay_in_topological_order() {

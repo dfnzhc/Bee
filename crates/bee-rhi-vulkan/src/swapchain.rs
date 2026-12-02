@@ -395,20 +395,21 @@ impl VulkanDevice {
     }
 }
 
-impl Swapchain for VulkanSwapchain {
-    type Device = VulkanDevice;
-
-    fn format(&self) -> Format {
-        self.0.format.get()
+impl VulkanSwapchain {
+    pub fn try_acquire(
+        &mut self,
+        device: &mut VulkanDevice,
+        frame_slot: u32,
+    ) -> Result<AcquireResult> {
+        self.acquire_with_timeout(device, frame_slot, 0)
     }
 
-    fn resize(&mut self, extent: [u32; 2]) {
-        if self.0.requested.replace(extent) != extent {
-            self.0.resized.set(true);
-        }
-    }
-
-    fn acquire(&mut self, device: &mut VulkanDevice, frame_slot: u32) -> Result<AcquireResult> {
+    fn acquire_with_timeout(
+        &mut self,
+        device: &mut VulkanDevice,
+        frame_slot: u32,
+        timeout: u64,
+    ) -> Result<AcquireResult> {
         let index = device.swapchain_index(self)?;
         let slot = frame_slot as usize;
         let state = &device.swapchains[index];
@@ -430,12 +431,16 @@ impl Swapchain for VulkanSwapchain {
         let state = &device.swapchains[index];
         let slot = &state.slots[slot];
         if slot.submitted != 0 {
-            wait(
+            let result = wait(
                 &device.raw,
                 device.graphics_queue().timeline,
                 slot.submitted,
-                u64::MAX,
-            )?;
+                if timeout == 0 { 0 } else { u64::MAX },
+            );
+            if matches!(result, Err(Error::Timeout)) {
+                return Ok(AcquireResult::Retry);
+            }
+            result?;
         }
         let serial = state
             .serial
@@ -446,12 +451,7 @@ impl Swapchain for VulkanSwapchain {
                 .swapchain_loader
                 .as_ref()
                 .unwrap()
-                .acquire_next_image(
-                    state.raw,
-                    100_000_000,
-                    slot.image_available,
-                    vk::Fence::null(),
-                )
+                .acquire_next_image(state.raw, timeout, slot.image_available, vk::Fence::null())
         };
         let state = &mut device.swapchains[index];
         let (image, suboptimal) = match acquired {
@@ -479,6 +479,24 @@ impl Swapchain for VulkanSwapchain {
         state.dirty |= suboptimal;
         state.acquired = Some((frame, image));
         Ok(AcquireResult::Ready(frame))
+    }
+}
+
+impl Swapchain for VulkanSwapchain {
+    type Device = VulkanDevice;
+
+    fn format(&self) -> Format {
+        self.0.format.get()
+    }
+
+    fn resize(&mut self, extent: [u32; 2]) {
+        if self.0.requested.replace(extent) != extent {
+            self.0.resized.set(true);
+        }
+    }
+
+    fn acquire(&mut self, device: &mut VulkanDevice, frame_slot: u32) -> Result<AcquireResult> {
+        self.acquire_with_timeout(device, frame_slot, 100_000_000)
     }
 
     fn present(

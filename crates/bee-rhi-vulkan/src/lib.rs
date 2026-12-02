@@ -17,7 +17,7 @@ mod vk_types;
 
 pub use commands::{BufferUpload, StagingUploader, TextureUpload, VulkanEncoder};
 pub use device::{DeviceOptions, ObjectCounts, VulkanDevice};
-pub use diagnostics::{Diagnostic, DiagnosticLog, ValidationStatus};
+pub use diagnostics::{Diagnostic, DiagnosticLog, DiagnosticSeverity, ValidationStatus};
 pub use swapchain::VulkanSwapchain;
 
 use ash::vk;

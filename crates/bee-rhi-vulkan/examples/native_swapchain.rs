@@ -48,7 +48,7 @@ fn create_pipeline(
             fragment: shaders[1].code(),
             colors: &[ColorTarget {
                 format,
-                alpha_blend: false,
+                blend: BlendMode::None,
             }],
             depth: None,
             cull_mode: Default::default(),

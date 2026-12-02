@@ -55,7 +55,7 @@ fn raster_and_ray_tracing_agree_on_front_back_and_mirrored_faces() {
                     fragment: shaders[1].code(),
                     colors: &[ColorTarget {
                         format: Format::Rgba32Float,
-                        alpha_blend: false,
+                        blend: BlendMode::None,
                     }],
                     depth: None,
                     cull_mode: if cull { CullMode::Back } else { CullMode::None },

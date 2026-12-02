@@ -126,7 +126,7 @@ pub struct VulkanEncoder<'a> {
     pub(crate) slot_index: usize,
     subslot_index: usize,
     staging: Vec<BufferId>,
-    pub(crate) rendering: bool,
+    pub(crate) render_area: Option<Rect>,
     pub(crate) pipeline: Option<PipelineId>,
     pub(crate) descriptor_bound: [bool; 3],
     pub(crate) index_count: u64,
@@ -134,6 +134,30 @@ pub struct VulkanEncoder<'a> {
 }
 
 impl VulkanDevice {
+    /// 查询帧槽是否可以重用，不等待仍在运行的提交。
+    pub fn frame_slot_ready(&self, frame_slot: u32) -> Result<bool> {
+        let commands = self.commands.as_ref().unwrap();
+        if frame_slot as usize >= commands.frame_slots() {
+            return Err(Error::Invalid(format!(
+                "invalid command frame slot {frame_slot}"
+            )));
+        }
+        for queue in &commands.queues {
+            if let Some(value) = queue.slots[frame_slot as usize]
+                .iter()
+                .map(|slot| slot.value)
+                .max()
+            {
+                let completed = unsafe { self.raw.get_semaphore_counter_value(queue.timeline) }
+                    .map_err(|error| vk_error("vkGetSemaphoreCounterValue", error))?;
+                if completed < value {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
     pub fn wait_frame_slot(&mut self, frame_slot: u32) -> Result<()> {
         let commands = self.commands.as_ref().unwrap();
         if frame_slot as usize >= commands.frame_slots() {
@@ -213,7 +237,7 @@ impl VulkanDevice {
             slot_index,
             subslot_index,
             staging: Vec::new(),
-            rendering: false,
+            render_area: None,
             pipeline: None,
             descriptor_bound: [false; 3],
             index_count: 0,
@@ -244,7 +268,7 @@ impl VulkanEncoder<'_> {
         binary_signals: &[vk::SemaphoreSubmitInfo<'_>],
         submitted: impl FnOnce(&mut VulkanDevice, u64) -> Result<()>,
     ) -> Result<()> {
-        if self.rendering {
+        if self.render_area.is_some() {
             return Err(Error::Invalid(
                 "end dynamic rendering before submitting".into(),
             ));
@@ -422,7 +446,7 @@ impl VulkanEncoder<'_> {
     }
 
     pub fn barriers(&mut self, batch: &BarrierBatch<'_>) -> Result<()> {
-        if self.rendering {
+        if self.render_area.is_some() {
             return Err(Error::Invalid(
                 "barriers must be recorded outside rendering".into(),
             ));
@@ -503,7 +527,7 @@ impl VulkanEncoder<'_> {
     }
 
     pub fn copy_buffer(&mut self, src: BufferSlice, dst: BufferSlice) -> Result<()> {
-        if self.rendering {
+        if self.render_area.is_some() {
             return Err(Error::Invalid(
                 "copies must be recorded outside rendering".into(),
             ));
@@ -539,7 +563,7 @@ impl VulkanEncoder<'_> {
         copy: BufferTextureCopy,
         upload: bool,
     ) -> Result<()> {
-        if self.rendering {
+        if self.render_area.is_some() {
             return Err(Error::Invalid(
                 "copies must be recorded outside rendering".into(),
             ));

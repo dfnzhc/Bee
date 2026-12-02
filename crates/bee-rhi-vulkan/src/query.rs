@@ -75,7 +75,7 @@ impl VulkanDevice {
 impl VulkanEncoder<'_> {
     pub fn reset_timestamps(&mut self, pool: QueryPoolId, indices: Range<u32>) -> Result<()> {
         let pool = self.device.retirement.queries.get(pool)?;
-        if self.rendering || indices.is_empty() || indices.end > pool.count {
+        if self.render_area.is_some() || indices.is_empty() || indices.end > pool.count {
             return Err(Error::Invalid(
                 "invalid timestamp reset range or rendering state".into(),
             ));

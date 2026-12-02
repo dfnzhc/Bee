@@ -24,7 +24,7 @@ pub(crate) fn graphics(
             fragment: shaders[1].code(),
             colors: &[ColorTarget {
                 format,
-                alpha_blend: false,
+                blend: BlendMode::None,
             }],
             depth,
             cull_mode,

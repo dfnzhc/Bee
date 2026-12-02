@@ -184,10 +184,14 @@ impl VulkanDevice {
             .colors
             .iter()
             .map(|color| {
+                let source = match color.blend {
+                    BlendMode::None | BlendMode::Premultiplied => vk::BlendFactor::ONE,
+                    BlendMode::Alpha => vk::BlendFactor::SRC_ALPHA,
+                };
                 vk::PipelineColorBlendAttachmentState::default()
                     .color_write_mask(vk::ColorComponentFlags::RGBA)
-                    .blend_enable(color.alpha_blend)
-                    .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
+                    .blend_enable(color.blend != BlendMode::None)
+                    .src_color_blend_factor(source)
                     .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
                     .src_alpha_blend_factor(vk::BlendFactor::ONE)
                     .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
